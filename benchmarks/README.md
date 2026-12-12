@@ -4,16 +4,19 @@ Run the same LLM requests on your Mac and share the results through the
 [Benchmark result issue form](https://github.com/davide-troiani/moeshift/issues/new?template=benchmark_result.yml).
 Keep your normal working conditions: other apps, battery operation, Low Power
 Mode and different Mac models are all useful contexts. Describe them manually
-in the issue; the runner collects no system or personal information.
+in the issue. The runner collects no system or personal information.
+
+For the [Qwen4 measurements](../README.md#tests-and-benchmarks), see the
+[GSQ-RCO IQ3_XXS setup](../configs/README.md#qwen4-gsq-rco-iq3_xxs).
 
 ## Run the benchmark
 
 Requires Python 3 (standard library only), an installed or built MoEShift, and a
 working model configuration. Download or clone this repository and open Terminal
 in its root folder. Set the `model` field in both `short.json` and `long.json` to your configured
-model ID. Compare results for the same model and quantization; the historical
-Flash Next/Strata comparison in the main README uses a separate 256-output-token run. The configured context must accommodate the long prompt plus
-512 output tokens; `args.ctx-size` of at least `8192` is recommended.
+model ID. Compare runs with the same model, quantization and reply length.
+Allow room for the long prompt and 512 output tokens. We recommend setting
+`args.ctx-size` to at least `8192`.
 
 Stop any running MoEShift instance and disconnect other inference clients, then:
 
@@ -93,8 +96,7 @@ before/after readings from memory attributable to MoEShift.
 Prompt caching is disabled, but expert caches and macOS file caches remain active.
 These are warm-run measurements under your stated conditions, not cold-storage
 benchmarks. Other applications can stay open; avoid other requests to MoEShift
-while measuring so queue time does not distort the results. This protocol differs
-from the historical 256-output-token comparison in the main README.
+while measuring so queue time does not distort the results.
 
 ## Manual curl alternative
 

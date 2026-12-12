@@ -1,63 +1,70 @@
 # MoEShift
 
-**Run a local language model that’s bigger than your Mac’s memory.**
+**Run LLMs larger than your Mac's memory.**
 
-On Apple Silicon, MoEShift keeps the full model on your SSD and reads the
-parts it needs as it works. That leaves more memory for the editor, browser and
-other apps you use alongside your local assistant.
+MoEShift is an SSD-streaming inference engine for Apple Silicon. It loads model experts on demand, leaving more memory available for your applications.
 
-Use MoEShift with OpenCode or another OpenAI-compatible client.
+Run Qwen4-35B-A3B GSQ-RCO IQ3_XXS at **36 tok/s** with just **3.43GB peak RAM** on M5 Pro. In our tests, MoEShift was the fastest inference engine that used the least amount of RAM, compared to Splash.
 
-![Qwen 3.8 Flash Next answering in OpenCode on a Mac running MoEShift](assets/moeshift-opencode-demo.gif)
+![Qwen4-35B-A3B GSQ-RCO IQ3_XXS writing a story about a self-aware coffee machine in OpenCode](assets/moeshift-opencode-demo.gif)
 
-## Requirements
+*Qwen4-35B-A3B GSQ-RCO IQ3_XXS in OpenCode*
 
-You need an Apple Silicon Mac (M-series) with at least **10 GB of RAM** and [Homebrew](https://brew.sh/).
+## Tests and benchmarks
 
-| Model in the setup wizard | Free SSD space needed |
-|---|---:|
-| Qwen4-35B-A3B | 56 GB |
-| Qwen 3.8 Flash Next (125B) | 120 GB |
-| Inkling 2 Mini (26B) | 34 GB |
+### Qwen4-35B-A3B on a 24 GB M5 Pro
+
+With the model loaded, MoEShift streamed the first token in **1.33 s** and
+finished a 256-token reply in **7.10 s**. The test used the IQ3_XXS model
+in the demo, with no prompt cache or speculative decoding.
+
+| Input tokens | Time to first token (TTFT) | Generation | Processing | Peak worker RAM |
+|---:|---:|---:|---:|
+| 521–523 | **1.33 s** | **36.03 tok/s** | **737 tok/s** | **3.43 GB** |
+
+Speeds and latencies are medians of three requests.
+
+### From launch to the first complete reply
+
+MoEShift streamed Qwen4's experts from SSD, keeping the inference worker's
+peak memory at **3.41 GB** through the first reply.
+Both Macs had an **M5 Pro with a 20-core GPU** and the model files on disk.
+Each fresh server received **522 input tokens** and generated **256 tokens**.
+
+| Engine |  Mac RAM | Qwen4 configuration | Peak memory | Launch to full reply |
+|---|---:|---|---:|---:|
+| **MoEShift** | 24 GB | GSQ-RCO IQ3_XXS | **3.41 GB**  | **13.31 s** |
+| [Splash][splash] | 64 GB | MLX 4-bit + DFlash2 | 22.07 GB tracked allocations | 13.73 s |
+
+MoEShift's median covers three launches (13.27–13.91 s). The 
+Splash run loaded all the weights in RAM and took 11.42 s
+to signal readiness and 2.31 s to answer.
+[Qwen4 benchmark setup](configs/README.md#qwen4-gsq-rco-iq3_xxs)
+
+[splash]: https://huggingface.co/datasets/pratikgx/qwen4-35b-a3b-round2-m5-pro-mac-mini-bench/blob/main/results/fast_splash.json
 
 ## Quick start
+
+You'll need an Apple Silicon Mac with at least **8 GB of RAM** and
+[Homebrew](https://brew.sh/).
 
 ```sh
 brew install davide-troiani/moeshift/moeshift
 moeshift
 ```
 
-On first launch, choose a model. MoEShift downloads it, prepares the files
-and starts a localhost server that handles one inference request at a time.
+Choose a model on first launch. The first preset uses the same Qwen4
+quantization as the demo. MoEShift downloads the model, prepares the files and
+starts a localhost server that handles one inference request at a time.
 
-Configure your coding agent or API client with the OpenAI-compatible base URL
-`http://127.0.0.1:8080/v1` and the model ID for your preset.
+| Setup wizard preset | Free SSD space | Model ID |
+|---|---:|---|
+| Qwen4-35B-A3B · GSQ-RCO IQ3_XXS | 70 GB | `qwen4-35b-a3b-rco-gsq-iq3-xxs` |
+| Qwen 3.8 Flash Next (125B) | 120 GB | `qwen-3.8-flash-next-rco-gsq-iq3-xxs` |
+| Inkling 2 Mini (26B) | 34 GB | `inkling-2-mini` |
 
-| Model | Model ID |
-|---|---|
-| Qwen4-35B-A3B | `qwen4-35b-a3b-q4-k-m` |
-| Flash Next (125B) | `qwen-3.8-flash-next-rco-gsq-iq3-xxs` |
-| Inkling 2 Mini (26B) | `inkling-2-mini` |
-
-## Tests and benchmarks
-
-### Qwen4-35B-A3B on M4 Pro
-
-The UD-Q4_K_M model ran on a Mac mini with 24 GB of unified memory, using SSD
-streaming, 256 prefill slots and MTP disabled.
-
-| Measurement | Short prompt | Long prompt |
-|---|---:|---:|
-| Input tokens | 83 | 6,071 |
-| Total RAM occupied | **3.5GB** | **3.7GB** |
-| Prompt processing | - | **339.63 tok/s** |
-| Text generation | **20.00 tok/s** | **19.08 tok/s** |
-| Wall time for a 512-token reply | 27.35 s | 47.65 s |
-
-Each column shows the median of three runs after one warmup, with prompt caching
-disabled. [Benchmark protocol](benchmarks/README.md)
-
-Read independent benchmarks [here](https://github.com/davide-troiani/moeshift/issues).
+In OpenCode or another OpenAI-compatible client, set the base URL to
+`http://127.0.0.1:8080/v1` and select the model ID you configured.
 
 ## Configuration
 
@@ -88,10 +95,9 @@ MoEShift builds on [tc-mb/llama.cpp-omni](https://github.com/tc-mb/llama.cpp-omn
 [llama.cpp](https://github.com/ggml-org/llama.cpp) and
 [ggml](https://github.com/ggml-org/ggml).
 
-The setup wizard uses model files published by
-[ISTA-DASLab](https://huggingface.co/ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-GGUF)
-and Unsloth ([Qwen4](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/tree/main/UD-Q4_K_M),
-[Inkling 2 Mini](https://huggingface.co/unsloth/Inkling-2-Mini-GGUF)).
+ISTA-DASLab publishes the [Qwen4](https://huggingface.co/ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF)
+and [Flash Next](https://huggingface.co/ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-GGUF)
+GSQ-RCO quantizations used by the wizard.
 
 Original Git history and copyright notices are retained. See [LICENSE](LICENSE)
 and the bundled third-party licenses. Model weights retain their own licenses.
