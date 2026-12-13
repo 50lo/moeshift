@@ -443,6 +443,10 @@ bool ggml_metal_cpy_tensor_async(ggml_metal_t ctx_src, ggml_metal_t ctx_dst, con
     }
 }
 
+// The GPU publishes IDs in the first half. The CPU writes the signed slot
+// indices in the second half, away from graph scratch still in use by Metal.
+enum { QWEN4_ROUTER_WORDS = 64, QWEN4_ROUTER_BYTES = QWEN4_ROUTER_WORDS * sizeof(uint32_t) };
+
 static bool is_decode_map(const struct ggml_tensor * t) {
     return (t->op == GGML_OP_MAP_CUSTOM1 || t->op == GGML_OP_MAP_CUSTOM2) &&
            t->op_params[GGML_MOE_SLOT_MARKER_PARAM] == GGML_MOE_SLOT_MARKER &&
@@ -478,7 +482,7 @@ static id<MTLCommandBuffer> encode_range(ggml_metal_t ctx, struct ggml_cgraph * 
     }
     ggml_metal_op_t ops = ggml_metal_op_init(ctx->dev, cmd, gf, first, end, ctx->use_fusion,
             ctx->use_concurrency, ctx->capture_compute, ctx->debug_graph, ctx->debug_fusion);
-    ggml_metal_op_qwen4(ops);
+    ggml_metal_op_qwen4(ops, (struct ggml_metal_buffer_id) { ctx->router, QWEN4_ROUTER_BYTES });
     for (int i = 0; i < ggml_metal_op_n_nodes(ops);) {
         const int n = ggml_metal_op_encode(ops, i);
         GGML_ASSERT(n > 0);
@@ -494,7 +498,7 @@ static enum ggml_status decode_layers(ggml_metal_t ctx, struct ggml_cgraph * gf,
     @autoreleasepool {
         if (!ctx->router) {
             id<MTLDevice> device = ggml_metal_device_get_obj(ctx->dev);
-            ctx->router = [device newBufferWithLength:256 options:MTLResourceStorageModeShared];
+            ctx->router = [device newBufferWithLength:2*QWEN4_ROUTER_BYTES options:MTLResourceStorageModeShared];
             if (ctx->router) ctx->mapped = [device newSharedEvent];
         }
         if (!ctx->router || !ctx->mapped) {
@@ -512,7 +516,7 @@ static enum ggml_status decode_layers(ggml_metal_t ctx, struct ggml_cgraph * gf,
             struct ggml_tensor * pred = t->op == GGML_OP_MAP_CUSTOM2 ? t->src[1] : NULL;
             uint32_t n = ggml_nelements(src);
             uint32_t count = n + (pred ? ggml_nelements(pred) : 0);
-            GGML_ASSERT(count <= 64);
+            GGML_ASSERT(count <= QWEN4_ROUTER_WORDS && ggml_nbytes(t) <= QWEN4_ROUTER_BYTES);
             // One atomic word per ID. The generation and ID are observed together,
             // so the host never reads the router's temporary graph buffers.
             uint32_t args[2] = { n, (uint32_t)(++ctx->router_value << 8) };
@@ -540,8 +544,15 @@ static enum ggml_status decode_layers(ggml_metal_t ctx, struct ggml_cgraph * gf,
             // layer we signal that same value ourselves after mapping the IDs.
             id<MTLCommandBuffer> late = ticket ? encode_range(ctx, gf, split, end, true) : nil;
             const int64_t start = ggml_time_us();
-            int32_t ids[64];
+            int32_t ids[QWEN4_ROUTER_WORDS];
             uint32_t * words = ctx->router.contents;
+            struct ggml_tensor slots = *t;
+            // A standalone router graph returns its map as a regular tensor.
+            // In split decode, both expert phases read the shared slot list.
+            if (split < end) {
+                slots.buffer = NULL;
+                slots.data = words + QWEN4_ROUTER_WORDS;
+            }
             for (int j = 0; j < (int) count;) {
                 uint32_t word = __atomic_load_n(words + j, __ATOMIC_ACQUIRE);
                 if ((word & ~255u) == args[1]) {
@@ -553,7 +564,7 @@ static enum ggml_status decode_layers(ggml_metal_t ctx, struct ggml_cgraph * gf,
                     if (prev.status != MTLCommandBufferStatusCompleted ||
                             (__atomic_load_n(words + j, __ATOMIC_ACQUIRE) & ~255u) != args[1]) {
                         GGML_LOG_ERROR("%s: failed to read router IDs, Metal status %d\n", __func__, (int) prev.status);
-                        memset(t->data, 0, ggml_nbytes(t));
+                        memset(slots.data, 0, ggml_nbytes(t));
                         ctx->mapped.signaledValue = ctx->router_value;
                         ctx->cmd_buf_last = ready;
                         ctx->has_error = true;
@@ -567,14 +578,14 @@ static enum ggml_status decode_layers(ggml_metal_t ctx, struct ggml_cgraph * gf,
             if (t->op == GGML_OP_MAP_CUSTOM1) {
                 struct ggml_map_custom1_op_params p;
                 memcpy(&p, t->op_params, sizeof(p));
-                p.fun(t, &input, 0, 1, p.userdata);
+                p.fun(&slots, &input, 0, 1, p.userdata);
             } else {
                 struct ggml_map_custom2_op_params p;
                 memcpy(&p, t->op_params, sizeof(p));
                 struct ggml_tensor prediction = *pred;
                 prediction.buffer = NULL;
                 prediction.data = ids + n;
-                p.fun(t, &input, &prediction, 0, 1, p.userdata);
+                p.fun(&slots, &input, &prediction, 0, 1, p.userdata);
             }
             ctx->mapped.signaledValue = ctx->router_value;
             if (ticket) {

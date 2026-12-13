@@ -162,8 +162,11 @@ resident and missing work on Metal. Other graph shapes use ordinary expert
 execution.
 
 On Qwen4-35B-A3B, Metal publishes the eight selected IDs in shared memory.
-The CPU polls for those IDs, maps them to slots and signals the queued
-resident work. Dispatch workers read missing weights directly into their slots.
+The CPU polls for those IDs, writes the signed slot indices into a separate
+region of the same buffer and signals the queued resident work. Both expert
+phases read the slot list there. This keeps host writes out of graph storage
+that earlier GPU operations may still be using. Dispatch workers read missing
+weights directly into their slots.
 Only the missing phase waits for the last reader. Polling can increase CPU use.
 
 ```mermaid

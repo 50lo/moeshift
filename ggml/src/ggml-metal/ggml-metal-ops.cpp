@@ -98,6 +98,7 @@ struct ggml_metal_op {
     ggml_mem_ranges_t    mem_ranges;
 
     bool qwen4 = false;
+    ggml_metal_buffer_id qwen4_slots = {};
     bool use_fusion;
     bool use_concurrency;
     bool use_capture;
@@ -141,7 +142,10 @@ ggml_metal_op_t ggml_metal_op_init(
     return res;
 }
 
-void ggml_metal_op_qwen4(ggml_metal_op_t ctx) { ctx->qwen4 = true; }
+void ggml_metal_op_qwen4(ggml_metal_op_t ctx, ggml_metal_buffer_id slots) {
+    ctx->qwen4 = true;
+    ctx->qwen4_slots = slots;
+}
 
 void ggml_metal_op_free(ggml_metal_op_t ctx) {
     delete ctx;
@@ -2443,7 +2447,8 @@ int ggml_metal_op_mul_mat_id(ggml_metal_op_t ctx, int idx) {
 
     ggml_metal_buffer_id bid_src0 = ggml_metal_get_buffer_id(op->src[0]);
     ggml_metal_buffer_id bid_src1 = ggml_metal_get_buffer_id(op->src[1]);
-    ggml_metal_buffer_id bid_src2 = ggml_metal_get_buffer_id(op->src[2]);
+    ggml_metal_buffer_id bid_src2 = ctx->qwen4 && op->op_params[GGML_MOE_PHASE_PARAM]
+            ? ctx->qwen4_slots : ggml_metal_get_buffer_id(op->src[2]);
     ggml_metal_buffer_id bid_dst  = ggml_metal_get_buffer_id(op);
 
     const uint32_t r2 = 1;
