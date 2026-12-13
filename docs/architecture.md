@@ -206,6 +206,23 @@ the existing cache budget. During single-token decode, Metal pools four Q8_0
 indexer keys in one pass and the graph reads single-row recurrent state
 directly when no reset or copy is needed.
 
+For Qwen4-35B-A3B prefill, Metal reuses query and key loads across four
+independent recurrent state rows. The graph uses strided views of the
+combined linear attention projection. It fuses the four-stream gate and
+the weighted sum of eight experts to avoid large intermediate tensors.
+The sparse indexer uses the same block-to-cell mapping, masking and
+top-k comparisons, including ties at the cutoff. For large batches, tiled
+Flash Attention reuses the half-precision values unpacked from Q8_0 keys
+and values across query tiles. The persistent KV cache stays in Q8_0.
+The Metal regression test compares these operations with their original
+graphs on synthetic inputs.
+
+For the streamed 35B profile, the prefill graph groups routed token indices
+into tiles of up to 32 entries per expert. The single-token path updates the
+convolution history and recurrent state in place when there is one active
+sequence and no rollback history to retain. The Metal tests check both the
+output and the updated state.
+
 ## 6. Expert caches and phase transitions
 
 Prefill processes prompt microbatches using a shared expert bank. Decode uses

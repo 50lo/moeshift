@@ -702,7 +702,7 @@ private:
     // set to llama_model_n_swa(model)
     // if swa_full is enabled, this is set to 0 to simulate a non-SWA model
     int32_t n_swa;
-    bool inkling_expert_streaming = false;
+    bool avoid_prefill_splits = false;
 
     // slots / clients
     std::vector<server_slot> slots;
@@ -914,9 +914,11 @@ private:
         }
 
         char architecture[32];
-        inkling_expert_streaming = !params_base.moe_experts.empty() &&
+        avoid_prefill_splits = !params_base.moe_experts.empty() &&
             llama_model_meta_val_str(model_tgt, "general.architecture", architecture, sizeof(architecture)) > 0 &&
-            std::string(architecture) == "inkling2_loop";
+            (std::string(architecture) == "inkling2_loop" ||
+             (std::string(architecture) == "qwen4exp" && llama_model_n_embd(model_tgt) == 2048 &&
+              llama_model_n_layer(model_tgt) == 40 && llama_n_expert_used(ctx_tgt) == 8));
 
         vocab = llama_model_get_vocab(model_tgt);
 
@@ -3114,13 +3116,13 @@ private:
                             ctx_tgt_seq_rm_type == COMMON_CONTEXT_SEQ_RM_TYPE_RS ||
                             n_swa > 0);
 
-                    // Every split can reread the same experts in all 48 visits.
-                    if (inkling_expert_streaming && !slot.task->params.cache_prompt) {
+                    // Every checkpoint split can reread the same experts in every layer.
+                    if (avoid_prefill_splits && !slot.task->params.cache_prompt) {
                         do_checkpoint = false;
                     }
 
                     const int32_t n_before_user = slot.task->params.n_before_user;
-                    const bool n_before_user_known = n_before_user > 0 && (!inkling_expert_streaming || do_checkpoint);
+                    const bool n_before_user_known = n_before_user > 0 && (!avoid_prefill_splits || do_checkpoint);
 
                     bool has_mtmd = false;
 

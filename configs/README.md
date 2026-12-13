@@ -202,3 +202,8 @@ An invalid user configuration can be reconfigured interactively. MoEShift report
 
 With `"no-mmap": false` the worker maps the token embedding, output weights and
 compatible Metal vision projector read-only from the GGUF files.
+For streamed Qwen4-35B-A3B this includes other eligible CPU and Metal
+weights of at least 1 MiB. The worker avoids copying those tensors into
+private memory. macOS can reclaim clean file-backed pages and read them
+again as needed. The expert slots and KV cache still use runtime buffers.
+Set `"no-mmap": true` to disable selective mapping.

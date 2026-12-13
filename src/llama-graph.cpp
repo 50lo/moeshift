@@ -1136,6 +1136,10 @@ ggml_tensor * llm_graph_context::build_lora_mm_id(
           ggml_tensor * cur, // ggml_tensor * b
           ggml_tensor * ids) const {
     ggml_tensor * res = ggml_mul_mat_id(ctx0, w, cur, ids);
+    if (arch == LLM_ARCH_QWEN4EXP && moe_slots && hparams.n_embd == 2048 &&
+            hparams.n_expert == 256 && w->ne[2] == 256 && ids->ne[0] == 8 && ids->ne[1] >= 64) {
+        res->op_params[GGML_MOE_PIPELINE_PARAM] = GGML_QWEN4_TILES;
+    }
     for (const auto & lora : *loras) {
         llama_adapter_lora_weight * lw = lora.first->get_weight(w);
         if (lw == nullptr) {
@@ -1691,6 +1695,34 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
         return std::make_pair(gate, up);
     };
 
+    auto reduce_qwen4 = [&](ggml_tensor * experts) -> ggml_tensor * {
+        if (weight_before_ffn || arch != LLM_ARCH_QWEN4EXP || !moe_slots ||
+                n_embd != 2048 || n_expert != 256 || n_expert_used != 8 || hparams.n_expert_used != 8 ||
+                experts->type != GGML_TYPE_F32 || weights->type != GGML_TYPE_F32 ||
+                !ggml_is_contiguous(experts) || !ggml_is_contiguous(weights)) {
+            return nullptr;
+        }
+        ggml_tensor * inputs[] = { experts, weights };
+        auto * out = ggml_custom_4d(ctx0, GGML_TYPE_F32, n_embd, n_tokens, 1, 1, inputs, 2,
+                [](ggml_tensor * dst, int, int, void *) {
+                    const auto * x = (const float *) dst->src[0]->data;
+                    const auto * w = (const float *) dst->src[1]->data;
+                    for (int64_t t = 0; t < dst->ne[1]; ++t) {
+                        for (int j = 0; j < 2048; ++j) {
+                            float sum = x[t*8*2048 + j] * w[t*8];
+                            for (int c = 1; c < 8; ++c) {
+                                sum += x[(t*8 + c)*2048 + j] * w[t*8 + c];
+                            }
+                            ((float *) dst->data)[t*2048 + j] = sum;
+                        }
+                    }
+                }, 1, nullptr);
+        out->op_params[GGML_MOE_PIPELINE_PARAM] = GGML_QWEN4_MOE8;
+        ggml_build_forward_expand(gf, out);
+        cb(out, "ffn_moe_out", il);
+        return out;
+    };
+
     const bool split_swiglu = !gate_up_exps && gate_exps && up_exps &&
         !up_exps_b && !gate_exps_b && !up_exps_s && !gate_exps_s && !down_exps_s;
     const bool split_situ = arch == LLM_ARCH_INKLING2_LOOP && type_op == LLM_FFN_SITU &&
@@ -1741,6 +1773,9 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
         ggml_tensor * experts = ggml_add(ctx0, resident, missing);
         if (scale_down) {
             experts = ggml_mul(ctx0, experts, scale_down);
+        }
+        if (auto * out = reduce_qwen4(experts)) {
+            return out;
         }
         experts = ggml_mul(ctx0, experts, weights);
         cb(experts, "ffn_moe_weighted", il);
@@ -1916,6 +1951,10 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
     if (down_exps_s) {
         experts = ggml_mul(ctx0, experts, expert_scales(down_exps_s));
         cb(experts, "ffn_moe_down_scaled", il);
+    }
+
+    if (auto * out = reduce_qwen4(experts)) {
+        return out;
     }
 
     if (!weight_before_ffn) {

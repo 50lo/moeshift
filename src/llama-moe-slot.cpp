@@ -1963,17 +1963,33 @@ install_timing start_demand(
         if (!prefill_error.empty()) {
             throw std::runtime_error(prefill_error);
         }
-        for (const auto & item : pending) {
+        auto copy = [&](size_t i) {
+            const auto & item = pending[i];
             for (const auto & binding : state.bindings) {
                 const auto & entry = *binding.entry;
                 std::memcpy((uint8_t *) binding.tensor->data + (size_t) item.slot * entry.bytes_per_expert,
                             prefill_data + (size_t) item.expert * state.pack_stride +
                                 entry.offset - state.pack_base, entry.bytes_per_expert);
             }
-        }
+        };
         install_timing t;
         t.n = (int) pending.size();
         t.n_th = 1;
+#if defined(__APPLE__) && TARGET_OS_OSX
+        // Disjoint slots. Complete all copies before reusing the staging buffer.
+        if (model.arch == LLM_ARCH_QWEN4EXP && model.hparams.n_embd == 2048 && n_expert == 256 && t.n >= 32) {
+            t.n_th = 6;
+            auto stripe = [&](size_t i) {
+                for (size_t j = i; j < pending.size(); j += t.n_th) copy(j);
+            };
+            dispatch_apply_f(t.n_th, DISPATCH_APPLY_AUTO, &stripe, [](void * ctx, size_t i) {
+                (*static_cast<decltype(stripe) *>(ctx))(i);
+            });
+        } else
+#endif
+        {
+            for (size_t i = 0; i < pending.size(); ++i) copy(i);
+        }
         t.pack = true;
         t.bytes = (size_t) n_expert * state.pack_stride;
         t.pread_sum_ns = t.pread_max_ns = prefill_read_ns;

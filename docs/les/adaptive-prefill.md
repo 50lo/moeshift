@@ -23,8 +23,10 @@ The presets use window 12 and prefetch depth 3. See
 ## Execution and phase transitions
 
 The server fills each batch with available prompt tokens up to the configured
-limit. When checkpoints are enabled, Inkling adds checkpoint boundaries to
-requests that use prompt caching. The shared prefill bank covers 256 experts
+limit. With SSD streaming, Inkling and Qwen4-35B-A3B skip checkpoint splits
+when the request sets `cache_prompt` to `false`. This avoids rereading experts
+for short batches at the user boundary and the end of the prompt. Requests
+with prompt caching keep the configured checkpoints. The shared prefill bank covers 256 experts
 for Qwen4, 512 for Flash Next, and 128 for Inkling 2 Mini.
 
 Inkling groups adjacent experts from the packed file into a single vectored
@@ -33,7 +35,8 @@ enabled, batches of at least 512 tokens start staging a full layer when at
 least 75% of its experts are needed. A dense layer also starts the next read
 while Metal computes. Sparse routing uses the bounded reads when there is no
 staged read for the current layer. The Qwen profiles use full-layer reads
-starting at 1,024 tokens.
+starting at 1,024 tokens. Qwen4-35B-A3B copies disjoint experts from the
+staged layer into their slots concurrently before starting the next read.
 
 The tiled Metal Flash Attention kernel looks up Inkling's relative bias from
 the projected table as it consumes each causal or sliding-window mask tile.

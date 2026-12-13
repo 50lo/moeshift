@@ -352,15 +352,49 @@ static int ggml_metal_op_encode_impl(ggml_metal_op_t ctx, int idx) {
     switch (node->op) {
         case GGML_OP_CUSTOM:
             {
-                GGML_ASSERT(node->op_params[GGML_MOE_PIPELINE_PARAM] == GGML_QWEN4_POOL4);
-                const char * name = "kernel_qwen4_pool4";
+                const int kind = node->op_params[GGML_MOE_PIPELINE_PARAM];
+                GGML_ASSERT(kind == GGML_QWEN4_CONV || kind == GGML_QWEN4_STEP || kind == GGML_QWEN4_INJECT4 ||
+                            kind == GGML_QWEN4_POOL4 || kind == GGML_QWEN4_QSA4 ||
+                            kind == GGML_QWEN4_MIX4 || kind == GGML_QWEN4_MOE8);
+                const char * name = kind == GGML_QWEN4_CONV ? "kernel_qwen4_conv" :
+                                    kind == GGML_QWEN4_STEP ? "kernel_qwen4_step" :
+                                    kind == GGML_QWEN4_INJECT4 ? "kernel_qwen4_inject4" :
+                                    kind == GGML_QWEN4_MOE8 ? "kernel_qwen4_moe8" :
+                                    kind == GGML_QWEN4_MIX4 ? "kernel_qwen4_mix4" :
+                                    kind == GGML_QWEN4_QSA4 ? "kernel_qwen4_qsa4" : "kernel_qwen4_pool4";
                 auto pipeline = ggml_metal_library_get_pipeline(ctx->lib, name);
                 if (!pipeline.pipeline) pipeline = ggml_metal_library_compile_pipeline(ctx->lib, name, name, nullptr);
                 ggml_metal_encoder_set_pipeline(ctx->enc, pipeline);
                 ggml_metal_encoder_set_buffer(ctx->enc, ggml_metal_get_buffer_id(node->src[0]), 0);
                 ggml_metal_encoder_set_buffer(ctx->enc, ggml_metal_get_buffer_id(node->src[1]), 1);
                 ggml_metal_encoder_set_buffer(ctx->enc, ggml_metal_get_buffer_id(node), 2);
-                ggml_metal_encoder_dispatch_threadgroups(ctx->enc, node->ne[1], 1, 1, 128, 1, 1);
+                if (kind == GGML_QWEN4_CONV) {
+                    uint32_t params[] = { uint32_t(node->ne[1]), uint32_t(node->src[0]->nb[1]/sizeof(float)) };
+                    ggml_metal_encoder_set_buffer(ctx->enc, ggml_metal_get_buffer_id(node->src[2]), 3);
+                    ggml_metal_encoder_set_buffer(ctx->enc, ggml_metal_get_buffer_id(node->src[3]), 4);
+                    ggml_metal_encoder_set_bytes(ctx->enc, params, sizeof(params), 5);
+                    ggml_metal_encoder_dispatch_threadgroups(ctx->enc, 64, (node->ne[1] + 3)/4, 1, 128, 1, 1);
+                } else if (kind == GGML_QWEN4_STEP) {
+                    for (int i = 2; i < 6; ++i) {
+                        ggml_metal_encoder_set_buffer(ctx->enc, ggml_metal_get_buffer_id(node->src[i]), i + 1);
+                    }
+                    ggml_metal_encoder_dispatch_threadgroups(ctx->enc, 32, 32, 1, 32, 4, 1);
+                } else if (kind == GGML_QWEN4_INJECT4) {
+                    int stride = node->src[2]->nb[1]/sizeof(float);
+                    ggml_metal_encoder_set_buffer(ctx->enc, ggml_metal_get_buffer_id(node->src[2]), 3);
+                    ggml_metal_encoder_set_bytes(ctx->enc, &stride, sizeof(stride), 4);
+                    ggml_metal_encoder_dispatch_threadgroups(ctx->enc, 4, node->ne[2], 1, 128, 1, 1);
+                } else if (kind == GGML_QWEN4_QSA4) {
+                    int width = node->ne[0];
+                    ggml_metal_encoder_set_buffer(ctx->enc, ggml_metal_get_buffer_id(node->src[2]), 3);
+                    ggml_metal_encoder_set_buffer(ctx->enc, ggml_metal_get_buffer_id(node->src[3]), 4);
+                    ggml_metal_encoder_set_bytes(ctx->enc, &width, sizeof(width), 5);
+                    ggml_metal_encoder_dispatch_threadgroups(ctx->enc, (width + 255)/256, node->ne[1], 1, 256, 1, 1);
+                } else if (kind == GGML_QWEN4_MIX4 || kind == GGML_QWEN4_MOE8) {
+                    ggml_metal_encoder_dispatch_threadgroups(ctx->enc, 4, node->ne[1], 1, 128, 1, 1);
+                } else {
+                    ggml_metal_encoder_dispatch_threadgroups(ctx->enc, node->ne[1], 1, 1, 128, 1, 1);
+                }
             } break;
         case GGML_OP_CONCAT:
             {
@@ -1745,7 +1779,11 @@ int ggml_metal_op_gated_delta_net(ggml_metal_op_t ctx, int idx) {
     GGML_TENSOR_LOCALS( int32_t, ne,  op,         ne);
     GGML_TENSOR_LOCALS(uint64_t, nb,  op,         nb);
 
-    auto pipeline = ggml_metal_library_get_pipeline_gated_delta_net(lib, op);
+    const bool grouped = op->op_params[GGML_MOE_PIPELINE_PARAM] == GGML_QWEN4_GDN4;
+    const char * name = "kernel_qwen4_gdn4";
+    auto pipeline = grouped ? ggml_metal_library_get_pipeline(lib, name)
+                            : ggml_metal_library_get_pipeline_gated_delta_net(lib, op);
+    if (grouped && !pipeline.pipeline) pipeline = ggml_metal_library_compile_pipeline(lib, name, name, nullptr);
 
     int ida = 0;
 
@@ -1797,9 +1835,9 @@ int ggml_metal_op_gated_delta_net(ggml_metal_op_t ctx, int idx) {
     ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(op->src[5]), ida++); // state
     ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(op),         ida++); // dst
 
-    const int nsg = pipeline.nsg;
-
-    ggml_metal_encoder_dispatch_threadgroups(enc, op->src[2]->ne[0]/nsg, op->src[2]->ne[1], op->src[2]->ne[3], 32, nsg, 1);
+    const int nsg = grouped ? 4 : pipeline.nsg;
+    const int rows = grouped ? 4 : 1;
+    ggml_metal_encoder_dispatch_threadgroups(enc, op->src[2]->ne[0]/(rows*nsg), op->src[2]->ne[1], op->src[2]->ne[3], 32, nsg, 1);
 
     return 1;
 }
@@ -2470,6 +2508,11 @@ int ggml_metal_op_mul_mat_id(ggml_metal_op_t ctx, int idx) {
         //    default: break;
         //}
 
+        // Each non-empty tile owns 32 token indices plus a header. Even with
+        // one partial tile per expert this fits the existing dense ID scratch.
+        const int n_tiles = (ne21*8 + 31)/32 + 256;
+        const bool compact = op->op_params[GGML_MOE_PIPELINE_PARAM] == GGML_QWEN4_TILES &&
+                ne02 == 256 && ne20 == 8 && ne21 >= 64 && ne21 <= 32768 && ggml_is_contiguous(op->src[2]);
         // extra buffers for intermediate id mapping
         ggml_metal_buffer_id bid_tpe = bid_dst;
         bid_tpe.offs += ggml_nbytes(op);
@@ -2489,7 +2532,12 @@ int ggml_metal_op_mul_mat_id(ggml_metal_op_t ctx, int idx) {
                 nb21,
             };
 
-            auto pipeline = ggml_metal_library_get_pipeline_mul_mm_id_map0(lib, ne02, ne20);
+            auto pipeline = compact ? ggml_metal_library_get_pipeline(lib, "kernel_qwen4_tiles")
+                                    : ggml_metal_library_get_pipeline_mul_mm_id_map0(lib, ne02, ne20);
+            if (compact && !pipeline.pipeline) {
+                const char * name = "kernel_qwen4_tiles";
+                pipeline = ggml_metal_library_compile_pipeline(lib, name, name, nullptr);
+            }
 
             const size_t smem = pipeline.smem;
 
@@ -2503,7 +2551,9 @@ int ggml_metal_op_mul_mat_id(ggml_metal_op_t ctx, int idx) {
             ggml_metal_encoder_set_buffer  (enc, bid_tpe,  2);
             ggml_metal_encoder_set_buffer  (enc, bid_ids,  3);
 
-            ggml_metal_encoder_set_threadgroup_memory_size(enc, smem, 0);
+            if (!compact) {
+                ggml_metal_encoder_set_threadgroup_memory_size(enc, smem, 0);
+            }
 
             ggml_metal_encoder_dispatch_threadgroups(enc, 1, 1, 1, ne02, 1, 1);
         }
@@ -2530,7 +2580,7 @@ int ggml_metal_op_mul_mat_id(ggml_metal_op_t ctx, int idx) {
                 /*.ne0   =*/ ne0,
                 /*.ne1   =*/ ne1,
                 /*.r2    =*/ r2,
-                /*.r3    =*/ r3,
+                /*.r3    =*/ int16_t(compact ? 0 : r3),
             };
 
             ggml_metal_encoder_set_pipeline(enc, pipeline);
@@ -2545,7 +2595,8 @@ int ggml_metal_op_mul_mat_id(ggml_metal_op_t ctx, int idx) {
 
             ggml_metal_encoder_set_threadgroup_memory_size(enc, smem, 0);
 
-            ggml_metal_encoder_dispatch_threadgroups(enc, (ne21 + 31)/32, (ne01 + 63)/64, ne02, 128, 1, 1);
+            ggml_metal_encoder_dispatch_threadgroups(enc, compact ? n_tiles : (ne21 + 31)/32,
+                    (ne01 + 63)/64, compact ? 1 : ne02, 128, 1, 1);
         }
     } else {
         auto pipeline = ggml_metal_library_get_pipeline_mul_mv_id(lib, op);
@@ -4390,14 +4441,14 @@ int ggml_metal_op_argsort(ggml_metal_op_t ctx, int idx) {
     GGML_TENSOR_LOCALS( int32_t, ne,  op,         ne);
     GGML_TENSOR_LOCALS(uint64_t, nb,  op,         nb);
 
-    if (ctx->qwen4 && ne00 == 256 && ggml_nrows(op) == 1 && op->op_params[0] == GGML_SORT_ORDER_DESC) {
+    if (ctx->qwen4 && ne00 == 256 && ggml_is_contiguous(op->src[0]) && ggml_is_contiguous(op) && op->op_params[0] == GGML_SORT_ORDER_DESC) {
         const char * name = "kernel_qwen4_router_sort";
         auto sort = ggml_metal_library_get_pipeline(lib, name);
         if (!sort.pipeline) sort = ggml_metal_library_compile_pipeline(lib, name, name, nullptr);
         ggml_metal_encoder_set_pipeline(enc, sort);
         ggml_metal_encoder_set_buffer(enc, ggml_metal_get_buffer_id(op->src[0]), 0);
         ggml_metal_encoder_set_buffer(enc, ggml_metal_get_buffer_id(op), 1);
-        ggml_metal_encoder_dispatch_threadgroups(enc, 1, 1, 1, 256, 1, 1);
+        ggml_metal_encoder_dispatch_threadgroups(enc, ggml_nrows(op), 1, 1, 256, 1, 1);
         return 1;
     }
     auto pipeline = ggml_metal_library_get_pipeline_argsort(lib, op);
@@ -4550,6 +4601,17 @@ int ggml_metal_op_top_k(ggml_metal_op_t ctx, int idx) {
 
     if (npr > 1) {
         args.ne0 = (npr - 1)*args.top_k + std::min(ne00 - (npr - 1)*nth, args.top_k);
+    }
+
+    const char * name = "kernel_qwen4_sort_blocks";
+    if (op->op_params[GGML_MOE_PIPELINE_PARAM] == GGML_QWEN4_QSA4 &&
+            ne00 >= 1024 && nth == 1024 && top_k >= 1024 &&
+            ne02 == 1 && ne03 == 1 && ggml_is_contiguous(op->src[0])) {
+        auto sort = ggml_metal_library_get_pipeline(lib, name);
+        if (!sort.pipeline) sort = ggml_metal_library_compile_pipeline(lib, name, name, nullptr);
+        if (sort.pipeline && ggml_metal_pipeline_max_theads_per_threadgroup(sort) >= nth) {
+            pipeline = sort;
+        }
     }
 
     ggml_metal_encoder_set_pipeline(enc, pipeline);
