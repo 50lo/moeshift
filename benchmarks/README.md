@@ -128,6 +128,23 @@ tokens and 512 generated tokens, the server reported 1,231.88 tokens/s
 prefill and 34.75 tokens/s decode. The worker peaked at 1,543,064,312 bytes.
 This single request does not estimate variability across runs or prompts.
 
+### Packed Qwen4 IQ3_XXS streaming
+
+The `scored` Release build ran the same uncached text request once on the
+24 GB M5 Pro with a 2,048-token prefill cap, 10 CPU threads, no projector,
+and the context, KV, mapping and slot settings above. The server reported
+1,243.45 tokens/s prefill and 35.53 tokens/s decode. The response text and
+all 512 generated IDs matched the saved reference. A non-streaming chat
+request with `"return_tokens": true` includes the IDs in `tokens`.
+
+The worker peaked at 1,486,359,024 bytes of physical footprint. Separate
+system-wide samples taken about every 40 ms showed a peak increase of
+3.41 GB for wired, anonymous and compressor pages combined, including
+a 3.35 GB peak increase in wired pages. Metal reported up to 3.09 GB
+at graph and phase boundaries. These measures overlap. Swap usage did
+not increase and the swap-out counter stayed unchanged. Other applications
+can affect these samples. Longer contexts and image input can use more RAM.
+
 ## Manual curl alternative
 
 With MoEShift already running on port 8080, each script makes one request:

@@ -603,6 +603,11 @@ void llama_context::sched_reserve() {
         cparams.auto_fgdn = false;
     }
 
+    // A generation worker returns one row per sequence. Grow on an
+    // explicit request for more outputs instead of preallocating all logits.
+    const uint32_t pp_outputs = moe_slots && model.arch == LLM_ARCH_QWEN4EXP &&
+            model.hparams.n_embd == 2048 && model.hparams.n_expert == 256 && !cparams.embeddings ?
+        n_seqs : n_tokens;
     // reserve worst-case graph
     int n_splits_pp = -1;
     int n_nodes_pp  = -1;
@@ -612,14 +617,14 @@ void llama_context::sched_reserve() {
 
     // reserve pp (prompt processing) graph first so that buffers are only allocated once
     {
-        auto * gf = graph_reserve(n_tokens, n_seqs, n_tokens, mctx.get(),
+        auto * gf = graph_reserve(n_tokens, n_seqs, pp_outputs, mctx.get(),
                 model.hparams.no_alloc, model.hparams.no_alloc ? backend_buf_exp_size.data() : nullptr);
         if (!gf) {
             if (cparams.pipeline_parallel) {
                 LLAMA_LOG_WARN("%s: compute buffer allocation failed, retrying without pipeline parallelism\n", __func__);
                 cparams.pipeline_parallel = false;
                 sched.reset(ggml_backend_sched_new(backend_ptrs.data(), backend_buft.data(), backend_ptrs.size(), max_nodes, false, cparams.op_offload));
-                gf = graph_reserve(n_tokens, n_seqs, n_tokens, mctx.get());
+                gf = graph_reserve(n_tokens, n_seqs, pp_outputs, mctx.get());
             }
             if (!gf) {
                 throw std::runtime_error("failed to allocate compute pp buffers");
@@ -647,7 +652,7 @@ void llama_context::sched_reserve() {
         //
         // auto * gf = graph_reserve(n_tokens, 1, n_tokens, mctx.get());
         //
-        auto * gf = graph_reserve(n_tokens, n_seqs, n_tokens, mctx.get(), model.hparams.no_alloc);
+        auto * gf = graph_reserve(n_tokens, n_seqs, pp_outputs, mctx.get(), model.hparams.no_alloc);
         if (!gf) {
             throw std::runtime_error("failed to allocate compute pp buffers");
         }
@@ -1435,7 +1440,7 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
             ggml_backend_sched_synchronize(sched.get());
             ggml_backend_sched_reset(sched.get());
             gf_res_prev->reset();
-            moe_slots->set_adaptive_phase(decode);
+            if (!decode || model.arch != LLM_ARCH_QWEN4EXP) moe_slots->set_adaptive_phase(decode);
         }
         if (!quiet && !decode && std::getenv("LLAMA_LES_DECODE_BANK"))
             fprintf(stderr, "moeshift: adaptive-batch: tokens=%u cap=%u\n", ubatch.n_tokens, cparams.n_ubatch);
@@ -1451,6 +1456,10 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
                 backend_ptrs.size(), graph_max_nodes(cparams.n_ubatch), cparams.pipeline_parallel, cparams.op_offload));
             if (!quiet) fprintf(stderr, "moeshift: phase-scratch: released %zu bytes before decode\n", reserved);
         }
+    }
+    if (model.arch == LLM_ARCH_QWEN4EXP && moe_slots &&
+        ubatch.n_tokens <= uint32_t(moe_slots->window_max_rows()) && moe_slots->adaptive_phase_change(true)) {
+        moe_slots->set_adaptive_phase(true);
     }
     // 前向探针：见上面 fw_probe_guard 的说明。默认关闭，零开销。
     static const bool fw_probe = [] {

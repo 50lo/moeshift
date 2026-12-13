@@ -273,6 +273,23 @@ void ggml_metal_synchronize(ggml_metal_t ctx) {
         }
     }
 
+    if (ctx->cmd_bufs_ext.count >= 40 && getenv("LLAMA_MOE_QUIET") &&
+        strcmp(getenv("LLAMA_MOE_QUIET"), "0") == 0) {
+        double last = 0, ready = 0, late = 0, execution = 0;
+        int k = 0;
+        for (id<MTLCommandBuffer> cb in ctx->cmd_bufs_ext) {
+            if (cb.GPUStartTime > 0) {
+                if (last > 0) {
+                    if (k % 2) ready += cb.GPUStartTime - last;
+                    else late += cb.GPUStartTime - last;
+                }
+                execution += cb.GPUEndTime - cb.GPUStartTime;
+                last = cb.GPUEndTime;
+                ++k;
+            }
+        }
+        if (k >= 81) fprintf(stderr, "Q4TIMES %d %.3f %.3f %.3f\n", k, 1e3*execution, 1e3*ready, 1e3*late);
+    }
     // release any completed extra command buffers
     if (ctx->cmd_bufs_ext.count > 0) {
         for (size_t i = 0; i < ctx->cmd_bufs_ext.count; ++i) {
@@ -468,6 +485,19 @@ static int next_missing(struct ggml_cgraph * gf, int from, int end) {
     return end;
 }
 
+static void encode_ops(ggml_metal_t ctx, struct ggml_cgraph * gf, int first, int end,
+                       id<MTLCommandBuffer> cmd, size_t offset) {
+    ggml_metal_op_t ops = ggml_metal_op_init(ctx->dev, cmd, gf, first, end, ctx->use_fusion,
+            ctx->use_concurrency, ctx->capture_compute, ctx->debug_graph, ctx->debug_fusion);
+    ggml_metal_op_qwen4(ops, (struct ggml_metal_buffer_id) { ctx->router, offset });
+    for (int i = 0; i < ggml_metal_op_n_nodes(ops);) {
+        const int n = ggml_metal_op_encode(ops, i);
+        GGML_ASSERT(n > 0);
+        i += n;
+    }
+    ggml_metal_op_free(ops);
+}
+
 static id<MTLCommandBuffer> encode_range(ggml_metal_t ctx, struct ggml_cgraph * gf, int first, int end, bool ahead) {
     id<MTLCommandQueue> queue = ggml_metal_device_get_queue(ctx->dev);
     id<MTLCommandBuffer> cmd = [queue commandBufferWithUnretainedReferences];
@@ -480,15 +510,7 @@ static id<MTLCommandBuffer> encode_range(ggml_metal_t ctx, struct ggml_cgraph * 
         void * ticket = les_io_lookup(gf->nodes[missing]->src[0]->data, &value);
         if (ticket) les_io_encode_wait(ticket, value + ahead, cmd);
     }
-    ggml_metal_op_t ops = ggml_metal_op_init(ctx->dev, cmd, gf, first, end, ctx->use_fusion,
-            ctx->use_concurrency, ctx->capture_compute, ctx->debug_graph, ctx->debug_fusion);
-    ggml_metal_op_qwen4(ops, (struct ggml_metal_buffer_id) { ctx->router, QWEN4_ROUTER_BYTES });
-    for (int i = 0; i < ggml_metal_op_n_nodes(ops);) {
-        const int n = ggml_metal_op_encode(ops, i);
-        GGML_ASSERT(n > 0);
-        i += n;
-    }
-    ggml_metal_op_free(ops);
+    encode_ops(ctx, gf, first, end, cmd, QWEN4_ROUTER_BYTES);
     return cmd;
 }
 
@@ -498,7 +520,7 @@ static enum ggml_status decode_layers(ggml_metal_t ctx, struct ggml_cgraph * gf,
     @autoreleasepool {
         if (!ctx->router) {
             id<MTLDevice> device = ggml_metal_device_get_obj(ctx->dev);
-            ctx->router = [device newBufferWithLength:2*QWEN4_ROUTER_BYTES options:MTLResourceStorageModeShared];
+            ctx->router = [device newBufferWithLength:3*QWEN4_ROUTER_BYTES options:MTLResourceStorageModeShared];
             if (ctx->router) ctx->mapped = [device newSharedEvent];
         }
         if (!ctx->router || !ctx->mapped) {
@@ -517,6 +539,12 @@ static enum ggml_status decode_layers(ggml_metal_t ctx, struct ggml_cgraph * gf,
             uint32_t n = ggml_nelements(src);
             uint32_t count = n + (pred ? ggml_nelements(pred) : 0);
             GGML_ASSERT(count <= QWEN4_ROUTER_WORDS && ggml_nbytes(t) <= QWEN4_ROUTER_BYTES);
+            const int end = next_decode_map(gf, map + 1);
+            const int split = next_missing(gf, map + 1, end);
+            const int32_t * table = NULL;
+            if (t->op_params[8] == GGML_QWEN4_HITS && split < end) {
+                memcpy(&table, t->op_params + 9, sizeof(table));
+            }
             // One atomic word per ID. The generation and ID are observed together,
             // so the host never reads the router's temporary graph buffers.
             uint32_t args[2] = { n, (uint32_t)(++ctx->router_value << 8) };
@@ -527,14 +555,23 @@ static enum ggml_status decode_layers(ggml_metal_t ctx, struct ggml_cgraph * gf,
             ggml_metal_encoder_set_buffer(enc, ggml_metal_get_buffer_id(pred ? pred : src), 1);
             ggml_metal_encoder_set_buffer(enc, mailbox, 2);
             ggml_metal_encoder_set_bytes(enc, args, sizeof(args), 3);
+            int32_t none = -1;
+            ggml_metal_encoder_set_bytes(enc, table ? table : &none, table ? 256*sizeof(int32_t) : sizeof(none), 4);
+            uint32_t hits = table != NULL;
+            ggml_metal_encoder_set_bytes(enc, &hits, sizeof(hits), 5);
             ggml_metal_encoder_dispatch_threadgroups(enc, 1, 1, 1, count, 1, 1);
             ggml_metal_encoder_end_encoding(enc);
             ggml_metal_encoder_free(enc);
             [prev commit];
             [ctx->cmd_bufs_ext addObject:[prev retain]];
-            const int end = next_decode_map(gf, map + 1);
-            const int split = next_missing(gf, map + 1, end);
-            id<MTLCommandBuffer> ready = encode_range(ctx, gf, map + 1, split, false);
+            id<MTLCommandBuffer> ready;
+            if (table) {
+                id<MTLCommandQueue> queue = ggml_metal_device_get_queue(ctx->dev);
+                ready = [queue commandBufferWithUnretainedReferences];
+                encode_ops(ctx, gf, map + 1, split, ready, 2*QWEN4_ROUTER_BYTES);
+            } else {
+                ready = encode_range(ctx, gf, map + 1, split, false);
+            }
             [ready commit];
             [ctx->cmd_bufs_ext addObject:[ready retain]];
             uint64_t epoch = 0;
@@ -587,7 +624,7 @@ static enum ggml_status decode_layers(ggml_metal_t ctx, struct ggml_cgraph * gf,
                 prediction.data = ids + n;
                 p.fun(&slots, &input, &prediction, 0, 1, p.userdata);
             }
-            ctx->mapped.signaledValue = ctx->router_value;
+            if (!table) ctx->mapped.signaledValue = ctx->router_value;
             if (ticket) {
                 uint64_t next;
                 les_io_lookup(data, &next);

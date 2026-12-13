@@ -162,11 +162,12 @@ resident and missing work on Metal. Other graph shapes use ordinary expert
 execution.
 
 On Qwen4-35B-A3B, Metal publishes the eight selected IDs in shared memory.
-The CPU polls for those IDs, writes the signed slot indices into a separate
-region of the same buffer and signals the queued resident work. Both expert
-phases read the slot list there. This keeps host writes out of graph storage
-that earlier GPU operations may still be using. Dispatch workers read missing
-weights directly into their slots.
+The CPU polls for those IDs and writes signed slot indices into a separate
+region of the same buffer. On the packed IQ3_XXS path, the GPU also resolves
+resident slots from a snapshot taken after prefetch reservations. It can start
+resident work immediately. The CPU assigns any reads completed after the
+snapshot to the second phase. Other layouts wait for CPU mapping before
+starting resident work. Dispatch workers read missing weights into their slots.
 Only the missing phase waits for the last reader. Polling can increase CPU use.
 
 ```mermaid
@@ -229,8 +230,8 @@ Prefill processes prompt microbatches using a shared expert bank. Decode uses
 smaller expert windows to limit the memory required for token generation.
 
 Qwen4 uses 256 prefill slots, Flash Next uses 512 and Inkling uses 128.
-Decode retains zero shared slots. Each layer or loop visit budgets 15 recent
-slots and 6 protected slots for Qwen4 and Inkling, or 24 for Flash Next.
+Decode retains zero shared slots. Each layer or loop visit budgets 15 base
+slots plus 6 extra slots for Qwen4 and Inkling, or 24 extra slots for Flash Next.
 
 Inkling combines the 21-slot budgets of repeated visits into one 63-slot
 window per looped block. Later visits use resident experts directly. See the
@@ -277,7 +278,13 @@ Phase transitions drain demand and lookahead work before changing memory ranges.
 Mappings and replacement history are invalidated where the backing expert cache
 is reset. Unused shared-bank pages become reclaimable while virtual addresses
 remain reserved. A later prefill restores the ranges before they are used.
-Decode windows have a separate allocation from the shared bank.
+The usual layout allocates decode windows separately. When the 40-layer
+Qwen4-35B-A3B IQ3_XXS layout fits one Metal bank, packed prefill and decode
+reuse its storage. Two alternating buffers accept complete layer reads during
+pipelined prefill. Metal releases the output weight view while both are active
+and restores it before the final projection. Decode uses per-layer windows
+with the expert stride from the manifest. Each miss needs one contiguous
+expert read. The original slot reader handles incompatible layouts.
 
 The prefill pipeline also stages upcoming expert reads to overlap storage access
 with current-layer computation. Its staging memory and the graph's temporary

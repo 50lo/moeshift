@@ -1636,7 +1636,7 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
                     // Only GGUF-backed tensors can be mapped. Expert slots and other
                     // runtime allocations still belong to the backend allocator.
                     if (tensor != tok_embd && tensor != output &&
-                            (!map_large_weights || ggml_nbytes(tensor) < 1024*1024 || !ml.get_weight(tensor->name))) {
+                            (!map_large_weights || ggml_nbytes(tensor) < 256*1024 || !ml.get_weight(tensor->name))) {
                         continue;
                     }
                     const auto & weight = ml.require_weight(tensor->name);

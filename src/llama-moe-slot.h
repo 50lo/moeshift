@@ -12,6 +12,7 @@ public:
     ~llama_moe_slot_runtime();
 
     bool uses_layer(int layer) const;
+    ggml_tensor * packed_weight(ggml_tensor * original) const;
     bool lookahead_prefetch_enabled() const;
     int  lookahead_prefetch_depth() const;
     /// 每层 decode 窗口宽度（slot 数）。0 = 未启用按层窗口。

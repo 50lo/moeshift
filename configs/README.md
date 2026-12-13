@@ -179,7 +179,7 @@ The policy scores actual router demand with a 32-step half-life.
 | `args.cache-type-k`, `args.cache-type-v` | `q8_0` KV quantization; the Qwen4Exp indexer stores keys only |
 | `args.no-mmap` | `false` for Qwen4 to enable [selective weight mapping](#selective-weight-mapping) on Apple Silicon; `true` to disable mapping. |
 | `env.LLAMA_MOE_DECODE_WINDOW` | `12` decode slots per layer |
-| `env.LLAMA_MOE_PROTECTED_SLOTS` | `6` protected slots for Qwen4 and Inkling, `24` for Flash Next. Larger values use more RAM and can reduce SSD reads. Set to `0` to disable the protected tier. |
+| `env.LLAMA_MOE_PROTECTED_SLOTS` | `6` extra slots for Qwen4 and Inkling, `24` for Flash Next. [Packed Qwen4](../docs/les/protected-decode-cache.md#slot-ownership) also assigns four base slots to the protected tier when enabled. Larger values use more RAM and can reduce SSD reads. Set to `0` to disable the protected tier. |
 | `env.LLAMA_MOE_LOOKAHEAD_PREFETCH` | `1`; enable predictive expert reads |
 | `env.LLAMA_MOE_LOOKAHEAD_PREFETCH_DEPTH`, `env.LLAMA_MOE_PREFETCH_READ` | Reserve `3` prefetch slots and read at most `2` experts. [Qwen4-35B-A3B](../docs/les/protected-decode-cache.md#slot-ownership) ranks eight candidates and skips cache hits. |
 | `env.LLAMA_MOE_PREFILL_PIPELINE` | `1`; overlap prefill reads with computation |
@@ -203,7 +203,7 @@ An invalid user configuration can be reconfigured interactively. MoEShift report
 With `"no-mmap": false` the worker maps the token embedding, output weights and
 compatible Metal vision projector read-only from the GGUF files.
 For streamed Qwen4-35B-A3B this includes other eligible CPU and Metal
-weights of at least 1 MiB. The worker avoids copying those tensors into
+weights of at least 256 KiB. The worker avoids copying those tensors into
 private memory. macOS can reclaim clean file-backed pages and read them
 again as needed. The expert slots and KV cache still use runtime buffers.
 Set `"no-mmap": true` to disable selective mapping.

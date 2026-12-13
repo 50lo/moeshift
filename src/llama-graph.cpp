@@ -1508,6 +1508,12 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
          ggml_tensor * down_exps_s) const {
     const int64_t n_embd   = cur->ne[0];
     const int64_t n_tokens = cur->ne[1];
+    if (arch == LLM_ARCH_QWEN4EXP && moe_slots && n_expert == 256 && n_embd == 2048) {
+        up_exps      = moe_slots->packed_weight(up_exps);
+        down_exps    = moe_slots->packed_weight(down_exps);
+        gate_exps    = moe_slots->packed_weight(gate_exps);
+        gate_up_exps = moe_slots->packed_weight(gate_up_exps);
+    }
     const bool weight_before_ffn = arch == LLM_ARCH_LLAMA4; // for llama4, we apply the sigmoid-ed weights before the FFN
 
     ggml_tensor * logits = nullptr;
@@ -1640,7 +1646,9 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
     }
 
     //call early so that topk-moe can be used
-    ggml_build_forward_expand(gf, weights);
+    const bool late_weights = arch == LLM_ARCH_QWEN4EXP && moe_slots && moe_decode_phase &&
+        n_tokens == 1 && n_embd == 2048 && n_expert == 256 && n_expert_used == 8 && les_parallel_ffn;
+    if (!late_weights) ggml_build_forward_expand(gf, weights);
 
     ggml_tensor * selected_experts_mm = selected_experts;
     if (moe_slots && moe_slots->uses_layer(il)) {
@@ -1651,6 +1659,7 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
 
     if (llm_arch_supports_les(arch) && moe_decode_phase && les_parallel_ffn) {
         ggml_build_forward_expand(gf, selected_experts_mm);
+        if (late_weights) ggml_build_forward_expand(gf, weights);
         ggml_build_forward_expand(gf, les_parallel_ffn);
         les_parallel_ffn = nullptr;
     }

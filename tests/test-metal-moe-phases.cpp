@@ -2,6 +2,7 @@
 #include "ggml-backend.h"
 #include "../ggml/src/ggml-metal/ggml-metal-impl.h"
 #include <cmath>
+#include <cstring>
 #include <stdexcept>
 #include <vector>
 
@@ -73,9 +74,19 @@ static void test_qwen4_slots(ggml_backend_t backend) {
     ggml_backend_tensor_set(input, x.data(), 0, ggml_nbytes(input));
     int32_t unused[8] = {};
     ggml_backend_tensor_set(mapped, unused, 0, sizeof(unused));
+    int32_t published[256];
+    const int32_t * table = published;
     for (int step = 0; step < 16; ++step) {
         int32_t selected[8];
         for (int j = 0; j < 8; ++j) selected[j] = (j + step) % 8;
+        // Reuse the same graph with a changing snapshot of the resident slots.
+        // On each step the odd columns must be filled only by the missing phase.
+        if (step >= 8) {
+            for (auto & slot : published) slot = -1;
+            for (int j = 0; j < 8; j += 2) published[selected[j]] = 7 - selected[j];
+            mapped->op_params[8] = GGML_QWEN4_HITS;
+            std::memcpy(mapped->op_params + 9, &table, sizeof(table));
+        }
         ggml_backend_tensor_set(ids, selected, 0, sizeof(selected));
         if (ggml_backend_graph_compute(backend, graph) != GGML_STATUS_SUCCESS) {
             throw std::runtime_error("Qwen4 slot computation failed");

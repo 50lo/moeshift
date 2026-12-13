@@ -994,6 +994,14 @@ void ggml_metal_device_rsets_rm(ggml_metal_device_t dev, ggml_metal_rset_t rset)
 }
 
 void ggml_metal_device_rsets_keep_alive(ggml_metal_device_t dev) {
+    if (!ggml_metal_moe_quiet()) {
+        static atomic_uint_fast64_t last;
+        uint64_t current = dev->mtl_device.currentAllocatedSize;
+        if (atomic_exchange_explicit(&last, current, memory_order_relaxed) != current) {
+            fprintf(stderr, "moeshift: running-metal=%llu bytes\n", (unsigned long long) current);
+
+        }
+    }
     if (dev->rsets == NULL) {
         return;
     }
@@ -1699,7 +1707,7 @@ void ggml_metal_buffer_free(ggml_metal_buffer_t buf) {
 }
 
 bool ggml_metal_buffer_park(ggml_metal_buffer_t buf) {
-    if (!buf || !buf->is_shared || !buf->owned) {
+    if (!buf || !buf->is_shared || (!buf->owned && buf->n_buffers != 1)) {
         return false;
     }
 
@@ -1741,7 +1749,7 @@ bool ggml_metal_buffer_park(ggml_metal_buffer_t buf) {
 }
 
 bool ggml_metal_buffer_unpark(ggml_metal_buffer_t buf) {
-    if (!buf || !buf->is_shared || !buf->owned) {
+    if (!buf || !buf->is_shared || (!buf->owned && buf->n_buffers != 1)) {
         return false;
     }
 
@@ -1816,8 +1824,19 @@ bool ggml_metal_buffer_active_ranges(ggml_metal_buffer_t buf,
     for (int i = 0; i < count; ++i)
         if (ends[i] - starts[i] > ggml_metal_device_get_props(buf->dev)->max_buffer_size) return false;
     if (!ggml_metal_buffer_park(buf)) return false;
-    // Every expert mapping is invalidated by the caller before these pages can be reused.
-    if (madvise(buf->all_data, buf->all_size, MADV_FREE_REUSABLE) != 0) return false;
+    // The packed Qwen4 bank uses a single prefix. The unused suffix is
+    // owned, page-aligned and no longer bound to any Metal resource.
+    // Replace those pages with untouched zero-fill pages at the same address.
+    if (count == 1 && starts[0] == 0) {
+        if (ends[0] < buf->all_size) {
+            vm_address_t addr = (vm_address_t) buf->all_data + ends[0];
+            const size_t len = buf->all_size - ends[0];
+            if (vm_allocate(mach_task_self(), &addr, len, VM_FLAGS_FIXED | VM_FLAGS_OVERWRITE) != KERN_SUCCESS)
+                return false;
+        }
+    } else if (madvise(buf->all_data, buf->all_size, MADV_FREE_REUSABLE) != 0) {
+        return false;
+    }
     buf->n_buffers = count;
     size_t active = 0;
     for (int i = 0; i < count; ++i) {
