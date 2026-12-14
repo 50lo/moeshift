@@ -2712,8 +2712,6 @@ kernel void kernel_qwen4_step(
     const uint off = (h*128 + row)*128 + tid.x*4;
     const uint base = (h%16)*128 + tid.x*4;
     const uint n = args[0];
-    // A rollback selects a prior snapshot. Keep the row in registers as
-    // the destination snapshots (newest first) can overlap the source.
     const uint from = uint(initial[0])*4096*128;
     float s[4];
     FOR_UNROLL (ushort j = 0; j < 4; ++j) s[j] = state[from + off + j];
@@ -2725,12 +2723,12 @@ kernel void kernel_qwen4_step(
             s[j] = s[j]*decay;
             sk += s[j]*k[p + j];
         }
-        const float d = (v[t*args[1] + h*128 + row] - simd_sum(sk))*beta[t*32 + h];
+        const float d = (v[t*args[1] + h*128 + row] - simd_sum(sk))*beta[t*32+h];
         float y = 0.0f;
         FOR_UNROLL (short j = 0; j < 4; ++j) {
             s[j] += k[p + j]*d;
             y += s[j]*q[p + j];
-            state[(n - 1 - t)*4096*128 + off + j] = s[j];
+            state[(n-1-t)*4096*128 + off + j] = s[j];
         }
         y = simd_sum(y);
         if (!tid.x) out[t*4096 + h*128 + row] = y*(1.0f/sqrt(128.0f));

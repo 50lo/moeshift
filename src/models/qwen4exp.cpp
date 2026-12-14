@@ -2,7 +2,6 @@
 #include "../../ggml/src/ggml-metal/ggml-metal-impl.h"
 #include "llama-moe-tensor-loader.h"
 #include "llama-moe-slot.h"
-#include "llama-qwen4-verify.h"
 #include "llama-impl.h"
 #include "llama-memory-hybrid-idx.h"
 #include "llama-memory-recurrent.h"
@@ -594,7 +593,7 @@ llama_model_qwen4exp::graph_mtp::graph_mtp(const llama_model & model, const llm_
     const auto * mctx = static_cast<const llama_memory_hybrid_idx_context *>(mem->mctx);
     ggml_build_forward_expand(gf, mem->get_recr()->s_copy);
     ggml_tensor * pos = build_inp_pos();
-    const bool kv_only = !n_outputs && cparams.embeddings_pre_norm_masked && cparams.mtp_history;
+    const bool kv_only = !n_outputs && cparams.embeddings_pre_norm_masked && n_embd == 2048 && hparams.n_expert == 256;
     ggml_tensor * out_ids = kv_only ? nullptr : build_inp_out_ids();
     ggml_tensor * inject = nullptr;
     ggml_tensor * cur = build_hc_mix(res_hc, layer.hc_attn_norm, layer.hc_attn_down,
@@ -627,31 +626,30 @@ llama_model_qwen4exp::graph_mtp::graph_mtp(const llama_model & model, const llm_
             ggml_tensor * ids;
             void set_input(const llama_ubatch *) override {
                 std::vector<int32_t> selected;
-                selected.reserve(history->size());
-                for (int i = 0; i < qwen4_verify::common; ++i) selected.push_back(i);
-                for (int i = qwen4_verify::common; i < (int) history->size(); ++i)
+                for (int i = 0; i < 384; ++i) selected.push_back(i);
+                for (int i = 384; i < (int) history->size(); ++i)
                     if ((*history)[i]) selected.push_back(i);
-                for (int i = qwen4_verify::common; selected.size() < qwen4_verify::active; ++i)
+                for (int i = 384; selected.size() < 576; ++i)
                     if (!(*history)[i]) selected.push_back(i);
-                if (selected.size() > qwen4_verify::active) {
-                    std::nth_element(selected.begin() + qwen4_verify::common, selected.begin() + qwen4_verify::active, selected.end(),
+                if (selected.size() > 576) {
+                    std::nth_element(selected.begin() + 384, selected.begin() + 576, selected.end(),
                         [&](int a, int b) { return (*history)[a] > (*history)[b]; });
-                    selected.resize(qwen4_verify::active);
+                    selected.resize(576);
                 }
-                std::sort(selected.begin() + qwen4_verify::common, selected.end());
+                std::sort(selected.begin() + 384, selected.end());
                 ggml_backend_tensor_set(ids, selected.data(), 0, ggml_nbytes(ids));
             }
             bool can_reuse(const llm_graph_params &) override { return true; }
         };
         auto active = std::make_unique<blocks_input>();
         active->history = cparams.mtp_history;
-        auto * ids = active->ids = ggml_new_tensor_1d(ctx0, GGML_TYPE_I32, qwen4_verify::active);
+        auto * ids = active->ids = ggml_new_tensor_1d(ctx0, GGML_TYPE_I32, 576);
         ggml_set_input(ids);
         res->add_input(std::move(active));
-        auto * weights = ggml_reshape_3d(ctx0, model.output, n_embd, qwen4_verify::block, qwen4_verify::vocab/qwen4_verify::block);
+        auto * weights = ggml_reshape_3d(ctx0, model.output, n_embd, 64, 248320/64);
         auto * scores = ggml_mul_mat_id(ctx0, weights, cur, ids);
-        auto * empty = ggml_fill(ctx0, ggml_new_tensor_2d(ctx0, GGML_TYPE_F32, qwen4_verify::block, qwen4_verify::vocab/qwen4_verify::block), -INFINITY);
-        res->t_logits = ggml_reshape_2d(ctx0, ggml_set_rows(ctx0, empty, scores, ids), qwen4_verify::vocab, 1);
+        auto * empty = ggml_fill(ctx0, ggml_new_tensor_2d(ctx0, GGML_TYPE_F32, 64, 248320/64), -INFINITY);
+        res->t_logits = ggml_reshape_2d(ctx0, ggml_set_rows(ctx0, empty, scores, ids), 248320, 1);
     } else {
         res->t_logits = build_lora_mm(model.output, cur, model.output_s);
     }
@@ -699,10 +697,7 @@ public:
 
     void set_input(const llama_ubatch * ubatch) override {
         mctx->get_idx()->set_input_k_idxs(k_idxs, ubatch);
-        // An MTP cache-only update writes the raw keys without scoring them.
-        if (cell_blk->buffer) {
-            mctx->set_input_qsa(cell_blk, blk_cells, blk_pos, bias, ubatch, ratio, blk_bias);
-        }
+        if (cell_blk->buffer) mctx->set_input_qsa(cell_blk, blk_cells, blk_pos, bias, ubatch, ratio, blk_bias);
     }
 
     bool can_reuse(const llm_graph_params & params) override {
@@ -1172,9 +1167,7 @@ ggml_tensor * llama_model_qwen4exp::graph::build_layer_attn_linear(
 
     ggml_tensor * conv_qkv_mix;
     if (use_35b() && n_seqs == 1 && mctx_cur->get_head() == 0 && mctx_cur->get_size() == 1 &&
-            conv_channels == 8192 && conv_kernel_size == 4 &&
-            (conv_states_all->ne[1] == 1 || (moe_slots->supports_verification() &&
-                conv_states_all->ne[1] == qwen4_verify::rows)) &&
+            conv_channels == 8192 && conv_kernel_size == 4 && (conv_states_all->ne[1] == 1 || conv_states_all->ne[1] == 3) &&
             conv_kernel->type == GGML_TYPE_F32 && ggml_is_contiguous(conv_kernel) &&
             conv_states_all->type == GGML_TYPE_F32 && ggml_is_contiguous(conv_states_all)) {
         auto * history = build_rs(inp, conv_states_all, 3*conv_channels, n_seqs);
@@ -1193,11 +1186,8 @@ ggml_tensor * llama_model_qwen4exp::graph::build_layer_attn_linear(
                             for (int j = 0; j < 4; ++j) y += sample(t+j)*w[c*4+j];
                             ((float *) dst->data)[t*8192+c] = y/(1.0f + std::exp(-y));
                         }
-                        const int snapshots = std::min(dst->ne[1], dst->src[3]->ne[1]);
-                        for (int back = 0; back < snapshots; ++back) {
-                            for (int j = 0; j < 3; ++j) {
-                                cache[back*8192*3 + c*3+j] = sample(dst->ne[1] - back + j);
-                            }
+                        for (int j = 0; j < 3; ++j) {
+                            cache[c*3+j] = sample(dst->ne[1]+j);
                         }
                     }
                 }, 1, nullptr);
@@ -1254,9 +1244,7 @@ ggml_tensor * llama_model_qwen4exp::graph::build_layer_attn_linear(
     ggml_tensor * output;
     if (use_35b() && moe_decode_phase && n_seqs == 1 && mctx_cur->get_size() == 1 &&
             mctx_cur->get_rs_z() < 0 && mctx_cur->get_head() == 0 &&
-            (cparams.n_rs_seq == 0 || (moe_slots->supports_verification() &&
-                cparams.n_rs_seq == qwen4_verify::proposals)) &&
-            ssm_states_all->ne[1] == 1 + cparams.n_rs_seq && n_seq_tokens <= ssm_states_all->ne[1] &&
+            ssm_states_all->ne[1] == 1 + cparams.n_rs_seq &&
             head_v_dim == 128 && num_v_heads == 32 && q_conv->ne[1] == 16 && k_conv->ne[1] == 16 &&
             ssm_states_all->type == GGML_TYPE_F32 && ggml_is_contiguous(ssm_states_all) &&
             ggml_is_contiguous(q_conv) && ggml_is_contiguous(k_conv)) {
@@ -1269,28 +1257,22 @@ ggml_tensor * llama_model_qwen4exp::graph::build_layer_attn_linear(
                     const auto * g = (const float *) dst->src[3]->data;
                     const auto * b = (const float *) dst->src[4]->data;
                     auto * state = (float *) dst->src[5]->data;
-                    const int first = *(const int32_t *) dst->src[6]->data;
-                    const size_t stride = dst->src[2]->nb[2]/sizeof(float);
                     for (int row = 0; row < 4096; ++row) {
                         const int head = row/128;
-                        const float * previous = state + first*4096*128 + row*128;
-                        for (int t = 0; t < dst->ne[2]; ++t) {
-                            const int i = t*2048 + (head%16)*128;
-                            const float decay = std::exp(g[t*32 + head]);
-                            float dot = 0;
-                            for (int j = 0; j < 128; ++j) {
-                                dot += previous[j]*decay*k[i+j];
-                            }
-                            const float delta = (v[t*stride + row] - dot)*b[t*32 + head];
-                            auto * next = state + (dst->ne[2] - 1 - t)*4096*128 + row*128;
-                            float y = 0;
-                            for (int j = 0; j < 128; ++j) {
-                                next[j] = previous[j]*decay + k[i+j]*delta;
-                                y += next[j]*q[i+j];
-                            }
-                            ((float *) dst->data)[t*4096 + row] = y/std::sqrt(128.0f);
-                            previous = next;
+                        const int i = (head%16)*128;
+                        const float decay = std::exp(g[head]);
+                        auto * s = state + row*128;
+                        float dot = 0;
+                        for (int j = 0; j < 128; ++j) {
+                            dot += s[j]*decay*k[i+j];
                         }
+                        const float delta = (v[row] - dot)*b[head];
+                        float y = 0;
+                        for (int j = 0; j < 128; ++j) {
+                            s[j] = s[j]*decay + k[i+j]*delta;
+                            y += s[j]*q[i+j];
+                        }
+                        ((float *) dst->data)[row] = y/std::sqrt(128.0f);
                     }
                 }, 1, nullptr);
         output->op_params[GGML_MOE_PIPELINE_PARAM] = GGML_QWEN4_STEP;

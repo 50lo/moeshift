@@ -1,9 +1,10 @@
 # Qwen4 verification on Metal
 
-For text requests on Qwen4-35B-A3B GSQ-RCO IQ3_XXS with SSD streaming,
-set `"spec-type": "draft-mtp"` in the model's `args` object. Use
-`moe-prefill-bank` 256 and `moe-decode-bank` 0. Omit `spec-type` to
-keep the default. Media requests use ordinary decode.
+This commit records the source used for the 42.03 tokens/s measurement.
+It automatically enables the appended MTP layer for the streamed 2,048-wide
+Qwen4 model with `IQ3_XXS` in the path and prefill and decode banks of
+256 and 0. This experimental snapshot overrides even explicit `none`.
+It was tested on text only.
 
 The appended prediction layer proposes up to two tokens. Its vocabulary
 projection covers common and recent token blocks. The target still scores

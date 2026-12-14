@@ -1647,15 +1647,12 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
 
     //call early so that topk-moe can be used
     const bool late_weights = arch == LLM_ARCH_QWEN4EXP && moe_slots && moe_decode_phase &&
-        n_tokens <= moe_slots->window_max_rows() && n_embd == 2048 && n_expert == 256 && n_expert_used == 8 && les_parallel_ffn;
+        n_tokens <= 3 && n_embd == 2048 && n_expert == 256 && n_expert_used == 8 && les_parallel_ffn;
     if (!late_weights) ggml_build_forward_expand(gf, weights);
 
     ggml_tensor * selected_experts_mm = selected_experts;
     if (moe_slots && moe_slots->uses_layer(il)) {
-        // The Metal mailbox contains dense top-k rows, even when the sort
-        // produced a strided view into the full expert ranking.
-        auto * ids = late_weights && n_tokens > 1 ? ggml_cont(ctx0, selected_experts) : selected_experts;
-        selected_experts_mm = moe_slots->build_slot_ids_tensor(ctx0, ids, il);
+        selected_experts_mm = moe_slots->build_slot_ids_tensor(ctx0, late_weights && n_tokens > 1 ? ggml_cont(ctx0, selected_experts) : selected_experts, il);
         cb(selected_experts_mm, "ffn_moe_slots", il);
     }
 

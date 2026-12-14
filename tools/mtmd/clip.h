@@ -45,7 +45,6 @@ struct clip_context_params {
     void * cb_eval_user_data;
     bool no_alloc;
     bool mmap_weights = false;
-    bool defer_mapped_weights = false;
 };
 
 struct clip_init_result {

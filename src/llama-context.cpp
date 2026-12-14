@@ -11,7 +11,6 @@
 #include "llama-mmap.h"
 #include "llama-moe-slot.h"
 #include "llama-model.h"
-#include "llama-qwen4-verify.h"
 #include "llama-ext.h"
 #include "llama.h"
 
@@ -1436,7 +1435,7 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
     const bool quiet = !moe_quiet || std::strcmp(moe_quiet, "1") == 0;
     if (moe_slots) {
         moe_slots->ensure_unparked();
-        moe_slots->set_verification(ubatch.n_tokens == n_outputs && cparams.n_rs_seq == qwen4_verify::proposals);
+        moe_slots->set_verification(ubatch.n_tokens == n_outputs && cparams.n_rs_seq == 2);
         const bool decode = ubatch.n_tokens <= uint32_t(moe_slots->window_max_rows());
         if (moe_slots->adaptive_phase_change(decode)) {
             ggml_backend_sched_synchronize(sched.get());
@@ -1921,13 +1920,13 @@ int llama_context::decode(const llama_batch & batch_inp) {
         return -1;
     }
 
-    if (cparams.ctx_type == LLAMA_CONTEXT_TYPE_MTP && cparams.n_rs_seq == qwen4_verify::proposals &&
-            qwen4_verify::supported(model) && model.output && model.output->ne[1] == qwen4_verify::vocab &&
-            batch_inp.token && batch_inp.pos) {
-        if (mtp_history.empty() || !batch_inp.pos[0]) mtp_history.assign(qwen4_verify::vocab/qwen4_verify::block, 0);
+    if (cparams.ctx_type == LLAMA_CONTEXT_TYPE_MTP && model.arch == LLM_ARCH_QWEN4EXP &&
+            model.hparams.n_embd == 2048 && model.hparams.n_expert == 256 && model.output &&
+            model.output->ne[1] == 248320 && batch_inp.token && batch_inp.pos) {
+        if (mtp_history.empty() || !batch_inp.pos[0]) mtp_history.assign(248320/64, 0);
         for (int j = 0; j < batch_inp.n_tokens; ++j) {
             const unsigned id = batch_inp.token[j];
-            if (id < qwen4_verify::vocab) mtp_history[id/qwen4_verify::block] = batch_inp.pos[j] + 1;
+            if (id < 248320) mtp_history[id/64] = batch_inp.pos[j] + 1;
         }
         cparams.mtp_history = &mtp_history;
     }
@@ -2301,7 +2300,7 @@ uint32_t llama_context::output_reserve(int32_t n_outputs, uint32_t n_rows) {
         // unmasked: pre-norm row exists for every token in the batch, not just
         // those flagged via batch.logits[i] -> size by token count instead.
         const bool compact = moe_slots && moe_slots->supports_verification() && n_rows;
-        embd_pre_norm.size = (size_t) hparams.n_embd_pre_norm() * (compact ? std::max(n_rows, uint32_t(qwen4_verify::rows)) : n_batch);
+        embd_pre_norm.size = (size_t) hparams.n_embd_pre_norm() * (compact ? std::max(n_rows, 3u) : n_batch);
     }
 
     for (bool enabled : cparams.embeddings_layer_inp) {
@@ -2327,9 +2326,10 @@ uint32_t llama_context::output_reserve(int32_t n_outputs, uint32_t n_rows) {
         (logits.size + embd.size + embd_pre_norm.size + embd_layer_inp_float_count + backend_float_count) * sizeof(float) +
         (                                                                         backend_token_count) * sizeof(llama_token);
 
-    // Release the large prompt mirror when switching to bounded verification rows.
+    // alloc only when more than the current capacity is required
+    // TODO: also consider shrinking the buffer
     if (!buf_output || prev_size < new_size ||
-        (n_rows && n_rows <= qwen4_verify::rows && moe_slots && moe_slots->supports_verification() && prev_size > new_size + (16u << 20))) {
+        (n_rows && n_rows <= 3 && moe_slots && moe_slots->supports_verification() && prev_size > new_size + (16u << 20))) {
         if (buf_output) {
 #ifndef NDEBUG
             // This doesn't happen often, but may be annoying in some cases (like the HellaSwag benchmark)
@@ -2614,10 +2614,7 @@ llm_graph_params llama_context::graph_params(
             const llama_memory_context_i * mctx,
                           llm_graph_type   gtype) const {
     llama_cparams graph_config = cparams;
-    // Prompt batches use the original prefill reductions. No draft can
-    // roll back into a prompt, even if its tail contains only two rows.
-    if (moe_slots && moe_slots->supports_verification() && cparams.n_rs_seq == qwen4_verify::proposals &&
-            ubatch.n_tokens > uint32_t(moe_slots->window_max_rows())) {
+    if (moe_slots && moe_slots->supports_verification() && ubatch.n_tokens > uint32_t(moe_slots->window_max_rows())) {
         graph_config.n_rs_seq = 0;
     }
     return {
@@ -2640,7 +2637,7 @@ llm_graph_params llama_context::graph_params(
         // n_tokens 本身不足以判断（单 token 的 prefill 与 decode 都是 1），
         // 所以用运行期解析出来的同一个 window_max_rows。
         /*.moe_decode_phase =*/ moe_slots != nullptr && moe_slots->decode_window() > 0 &&
-                                ubatch.n_tokens <= uint32_t(moe_slots->window_max_rows()),
+                                ubatch.n_tokens <= moe_slots->window_max_rows(),
         /*.cross       =*/ &cross,
         /*.samplers    =*/ sampling.samplers,
         /*.n_outputs   =*/ n_outputs,
