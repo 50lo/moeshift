@@ -98,6 +98,7 @@ struct ggml_metal_op {
     ggml_mem_ranges_t    mem_ranges;
 
     bool qwen4 = false;
+    int rows = 1;
     ggml_metal_buffer_id qwen4_slots = {};
     bool use_fusion;
     bool use_concurrency;
@@ -142,7 +143,8 @@ ggml_metal_op_t ggml_metal_op_init(
     return res;
 }
 
-void ggml_metal_op_qwen4(ggml_metal_op_t ctx, ggml_metal_buffer_id slots) {
+void ggml_metal_op_qwen4(ggml_metal_op_t ctx, ggml_metal_buffer_id slots, int rows) {
+    ctx->rows = rows;
     ctx->qwen4 = true;
     ctx->qwen4_slots = slots;
 }
@@ -369,7 +371,7 @@ static int ggml_metal_op_encode_impl(ggml_metal_op_t ctx, int idx) {
                 ggml_metal_encoder_set_buffer(ctx->enc, ggml_metal_get_buffer_id(node->src[1]), 1);
                 ggml_metal_encoder_set_buffer(ctx->enc, ggml_metal_get_buffer_id(node), 2);
                 if (kind == GGML_QWEN4_CONV) {
-                    uint32_t params[] = { uint32_t(node->ne[1]), uint32_t(node->src[0]->nb[1]/sizeof(float)) };
+                    uint32_t params[] = { uint32_t(node->ne[1]), uint32_t(node->src[0]->nb[1]/sizeof(float)), uint32_t(node->src[3]->ne[1]) };
                     ggml_metal_encoder_set_buffer(ctx->enc, ggml_metal_get_buffer_id(node->src[2]), 3);
                     ggml_metal_encoder_set_buffer(ctx->enc, ggml_metal_get_buffer_id(node->src[3]), 4);
                     ggml_metal_encoder_set_bytes(ctx->enc, params, sizeof(params), 5);
@@ -377,6 +379,14 @@ static int ggml_metal_op_encode_impl(ggml_metal_op_t ctx, int idx) {
                 } else if (kind == GGML_QWEN4_STEP) {
                     for (int i = 2; i < 6; ++i) {
                         ggml_metal_encoder_set_buffer(ctx->enc, ggml_metal_get_buffer_id(node->src[i]), i + 1);
+                    }
+                    uint32_t args[] = { uint32_t(node->ne[2]), uint32_t(node->src[2]->nb[2]/sizeof(float)) };
+                    ggml_metal_encoder_set_bytes(ctx->enc, args, sizeof(args), 7);
+                    if (node->src[6]) {
+                        ggml_metal_encoder_set_buffer(ctx->enc, ggml_metal_get_buffer_id(node->src[6]), 8);
+                    } else {
+                        int32_t first = 0;
+                        ggml_metal_encoder_set_bytes(ctx->enc, &first, sizeof(first), 8);
                     }
                     ggml_metal_encoder_dispatch_threadgroups(ctx->enc, 32, 32, 1, 32, 4, 1);
                 } else if (kind == GGML_QWEN4_INJECT4) {
@@ -2210,6 +2220,23 @@ int ggml_metal_op_pool_2d(ggml_metal_op_t ctx, int idx) {
 
 int ggml_metal_op_mul_mat(ggml_metal_op_t ctx, int idx) {
     ggml_tensor * op = ctx->node(idx);
+    // Batch the verification positions on the third axis. This retains
+    // the single-position pipeline, row strides and SIMD reduction order,
+    // including projections with several input columns per token.
+    ggml_tensor out, rhs;
+    const int rows = ctx->rows;
+    if (rows > 1 && op->src[0]->ne[2] == 1 && op->ne[1] % rows == 0 && op->ne[2] == 1 && op->ne[3] == 1) {
+        out = *op;
+        rhs = *op->src[1];
+        rhs.ne[1] /= rows;
+        rhs.ne[2] = rows;
+        rhs.nb[2] = rhs.ne[1]*rhs.nb[1];
+        out.ne[1] /= rows;
+        out.ne[2] = rows;
+        out.nb[2] = out.ne[1]*out.nb[1];
+        out.src[1] = &rhs;
+        op = &out;
+    }
 
     ggml_metal_library_t lib = ctx->lib;
     ggml_metal_encoder_t enc = ctx->enc;

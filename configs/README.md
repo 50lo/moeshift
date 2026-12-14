@@ -170,6 +170,7 @@ The policy scores actual router demand with a 32-step half-life.
 | `timeout` | `600` seconds; HTTP read/write timeout for the public server, proxy and worker. Integer in `1..2147483`. Increase it for slow prompt processing or long non-streaming responses. |
 | `args.model`, `args.moe-experts` | First GGUF shard (required); matching expert directory/manifest for SSD profiles |
 | `args.mmproj` | Optional path to the matching GGUF vision projector for image input in chat |
+| `args.spec-type` | Defaults to `none`. For Qwen4 text, `draft-mtp` enables [MTP verification](../docs/les/qwen4-verification.md). The IQ3_XXS streaming preset verifies up to two proposals and uses extra worker memory. |
 | `args.alias` | Model ID; must equal its key under `models` |
 | `args.ctx-size`, `args.ctx-checkpoints` | `65536` tokens; `1` checkpoint |
 | `args.threads` | `8` CPU threads for Qwen4 and Inkling, `10` for Flash Next |

@@ -57,6 +57,7 @@ struct ggml_metal {
     id<MTLBuffer> router;
     id<MTLSharedEvent> mapped;
     uint64_t router_value;
+    int decode_rows;
 
     // command buffer state
     int n_cb;           // number of extra threads used to submit the command buffers
@@ -489,7 +490,7 @@ static void encode_ops(ggml_metal_t ctx, struct ggml_cgraph * gf, int first, int
                        id<MTLCommandBuffer> cmd, size_t offset) {
     ggml_metal_op_t ops = ggml_metal_op_init(ctx->dev, cmd, gf, first, end, ctx->use_fusion,
             ctx->use_concurrency, ctx->capture_compute, ctx->debug_graph, ctx->debug_fusion);
-    ggml_metal_op_qwen4(ops, (struct ggml_metal_buffer_id) { ctx->router, offset });
+    ggml_metal_op_qwen4(ops, (struct ggml_metal_buffer_id) { ctx->router, offset }, ctx->decode_rows);
     for (int i = 0; i < ggml_metal_op_n_nodes(ops);) {
         const int n = ggml_metal_op_encode(ops, i);
         GGML_ASSERT(n > 0);
@@ -518,6 +519,7 @@ static id<MTLCommandBuffer> encode_range(ggml_metal_t ctx, struct ggml_cgraph * 
 // Only the small ID mapping needs the router result on the CPU.
 static enum ggml_status decode_layers(ggml_metal_t ctx, struct ggml_cgraph * gf, int map) {
     @autoreleasepool {
+        ctx->decode_rows = gf->nodes[map]->ne[1];
         if (!ctx->router) {
             id<MTLDevice> device = ggml_metal_device_get_obj(ctx->dev);
             ctx->router = [device newBufferWithLength:3*QWEN4_ROUTER_BYTES options:MTLResourceStorageModeShared];

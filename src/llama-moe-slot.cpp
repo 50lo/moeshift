@@ -6,6 +6,7 @@
 #include "ggml-backend.h"
 #include "llama-impl.h"
 #include "llama-model.h"
+#include "llama-qwen4-verify.h"
 #include "llama-moe-experts.h"
 
 #include <algorithm>
@@ -509,6 +510,7 @@ struct llama_moe_slot_runtime::impl {
         bool enabled = false;
         std::vector<int32_t> published;
         uint8_t * prompt_pack = nullptr;
+        int spill = 0;
         uint8_t * decode_pack = nullptr;
         bool pack_ok = false;
         int32_t window_start = 0;   // 本层 decode 窗口的起始 slot（0 表示未启用窗口）
@@ -1451,8 +1453,8 @@ install_timing start_demand(
 #endif
         stop_prefill_read();
         if (cur.n_layers > 0) {
-            flush_ubatch(cur.n_tokens <= 1 ? "decode" : "prefill",
-                cur.n_tokens <= 1 ? n_decode_step : n_prefill_ubatch);
+            flush_ubatch(cur.n_tokens <= window_max_rows ? "decode" : "prefill",
+                cur.n_tokens <= window_max_rows ? n_decode_step : n_prefill_ubatch);
         }
         lookahead.report();
         if (miss_pos_steps > 0) {
@@ -1978,6 +1980,15 @@ install_timing start_demand(
         if (!model.output || !model.output->buffer || ggml_nbytes(model.output) < pitch ||
             !lookup_metal_buf_fn(model.output->buffer, "ggml_backend_metal_buffer_park") ||
             ggml_backend_buffer_get_size(model.output->buffer) > ggml_nbytes(model.output) + 2*16384) return;
+        // The next router cannot publish until the missing phase of this
+        // layer finishes. All layers can therefore share one overflow region.
+        // Allow one extra stride for per-layer alignment within that region.
+        const size_t overflow = (qwen4_verify::max_routes + 1)*(pitch/n_expert);
+        supports_verification = qwen4_verify::supported(model) &&
+                bytes + overflow <= ggml_backend_buffer_get_size(buffer) &&
+                std::all_of(layers.begin(), layers.end(), [](const layer_state & st) {
+                    return !st.enabled || st.protected_cache.enabled();
+                });
         output_buffer = model.output->buffer;
         prompt_bytes = 2*pitch;
         for (int il = 0; il < n; ++il) {
@@ -2002,6 +2013,14 @@ install_timing start_demand(
             };
             add(st.bindings, st.prompt_pack, st.pack_base, st.pack_stride);
             add(st.dec_bindings, st.decode_pack, st.dec_pack_base, st.dec_pack_stride);
+        }
+        if (supports_verification) {
+            for (auto & st : layers) {
+                if (!st.enabled) continue;
+                const size_t offset = data + decode_bytes - st.decode_pack;
+                st.spill = int((offset + st.dec_pack_stride - 1)/st.dec_pack_stride);
+            }
+            decode_bytes += overflow;
         }
         moe_log("packed streaming: prompt=%zu decode=%zu", prompt_bytes, decode_bytes);
     }
@@ -2313,7 +2332,7 @@ install_timing start_demand(
         if (idx <= 8) {
             return true;
         }
-        if (n_tokens <= 1) {
+        if (n_tokens <= window_max_rows) {
             return idx <= 4 || (idx % 32) == 0;
         }
         return (idx % 8) == 0;
@@ -2450,7 +2469,8 @@ install_timing start_demand(
     //
     // W = 0 表示关闭（退回原行为：所有层共享全部 slot、每层清空）。
     int32_t decode_window = 0;
-    static constexpr int32_t window_max_rows = 1;
+    int32_t window_max_rows = 1;
+    bool supports_verification = false;
     /// 每层**预读暂存区**的 slot 数（= 预读深度 K）。
     ///
     /// 为什么单列一块：预读的条目是「下一步可能用到」，与「跨 token 复用」是两种
@@ -2787,6 +2807,14 @@ int llama_moe_slot_runtime::decode_window() const {
     return (int) pimpl->decode_window;
 }
 
+bool llama_moe_slot_runtime::supports_verification() const {
+    return pimpl->supports_verification;
+}
+
+void llama_moe_slot_runtime::set_verification(bool active) {
+    pimpl->window_max_rows = active && supports_verification() ? qwen4_verify::rows : 1;
+}
+
 int llama_moe_slot_runtime::window_max_rows() const {
     return (int) pimpl->window_max_rows;
 }
@@ -2908,7 +2936,7 @@ ggml_tensor * llama_moe_slot_runtime::build_slot_ids_tensor(
     auto * map = pimpl->lookahead.enabled && pred ?
         ggml_map_custom2(ctx, expert_ids, pred, map_custom_lookahead, 1, &pimpl->userdata[layer]) :
         ggml_map_custom1(ctx, expert_ids, map_custom, 1, &pimpl->userdata[layer]);
-    if (pimpl->prompt_bytes && expert_ids->ne[1] == 1) {
+    if (pimpl->prompt_bytes && expert_ids->ne[1] <= pimpl->window_max_rows) {
         static_assert(sizeof(ggml_map_custom2_op_params) <= 8*sizeof(int32_t));
         const int32_t * table = pimpl->layers[layer].published.data();
         map->op_params[8] = GGML_QWEN4_HITS;
@@ -3151,6 +3179,7 @@ void llama_moe_slot_runtime::process(
     std::vector<llama_moe_slot_runtime::impl::pending_install> pending;
     pending.reserve((size_t) std::min((int32_t) pimpl->n_slots, pimpl->n_expert));
 
+    int transient = 0;
     for (size_t pos = 0; pos < count; ++pos) {
         const int32_t expert = experts[pos];
         if (state.expert_to_slot[expert] >= 0) {
@@ -3164,6 +3193,22 @@ void llama_moe_slot_runtime::process(
         int32_t slot = -1;
         if (window_mode && state.protected_cache.enabled()) {
             slot = state.protected_cache.miss(state.slot_to_expert, state.slot_age, requested, keep);
+            if (slot < 0 && state.spill && n_rows > 1) {
+                int id = state.spill + transient;
+                for (const auto & read : pending) {
+                    if (read.expert == expert) {
+                        id = read.slot;
+                        break;
+                    }
+                }
+                if (id == state.spill + transient) {
+                    ++transient;
+                    GGML_ASSERT(transient <= qwen4_verify::max_routes);
+                    pending.push_back({expert,id});
+                }
+                slots[pos] = id;
+                continue;
+            }
             if (slot < 0) throw std::runtime_error("Protected cache has no unpinned recent slot");
         }
         for (int32_t candidate = alloc_lo; slot < 0 && candidate < alloc_hi; ++candidate) {
@@ -3332,10 +3377,10 @@ void llama_moe_slot_runtime::process(
 
     if (layer == 0) {
         if (pimpl->cur.n_layers > 0) {
-            pimpl->flush_ubatch(pimpl->cur.n_tokens <= 1 ? "decode" : "prefill",
-                pimpl->cur.n_tokens <= 1 ? pimpl->n_decode_step : pimpl->n_prefill_ubatch);
+            pimpl->flush_ubatch(pimpl->cur.n_tokens <= pimpl->window_max_rows ? "decode" : "prefill",
+                pimpl->cur.n_tokens <= pimpl->window_max_rows ? pimpl->n_decode_step : pimpl->n_prefill_ubatch);
         }
-        if (n_tokens <= 1) {
+        if (n_tokens <= pimpl->window_max_rows) {
             pimpl->n_decode_step++;
             pimpl->miss_per_layer_steps++;   // 每 decode 步一次（不是每层）
         } else {
@@ -3357,7 +3402,7 @@ void llama_moe_slot_runtime::process(
         pimpl->miss_per_layer[(size_t) layer] += (uint64_t) n_miss;
     }
 
-    const uint64_t ubatch_idx = n_tokens <= 1 ? pimpl->n_decode_step : pimpl->n_prefill_ubatch;
+    const uint64_t ubatch_idx = n_tokens <= pimpl->window_max_rows ? pimpl->n_decode_step : pimpl->n_prefill_ubatch;
     const bool sample_layer = (layer == 0 || layer == 1 ||
         layer == pimpl->last_moe_layer / 2 || layer == pimpl->last_moe_layer);
     if (ubatch_idx <= 2 && sample_layer && (n_miss > 0 || layer == 0)) {
@@ -3373,8 +3418,8 @@ void llama_moe_slot_runtime::process(
     }
 
     if (layer == pimpl->last_moe_layer) {
-        const char * kind = n_tokens <= 1 ? "decode" : "prefill";
-        const uint64_t idx = n_tokens <= 1 ? pimpl->n_decode_step : pimpl->n_prefill_ubatch;
+        const char * kind = n_tokens <= pimpl->window_max_rows ? "decode" : "prefill";
+        const uint64_t idx = n_tokens <= pimpl->window_max_rows ? pimpl->n_decode_step : pimpl->n_prefill_ubatch;
         if (pimpl->should_log_ubatch(n_tokens, idx)) {
             pimpl->flush_ubatch(kind, idx);
         } else {
@@ -3391,6 +3436,7 @@ void llama_moe_slot_runtime::process(
         if (slots[i] < 0) {
             throw std::runtime_error("MoE expert was not installed");
         }
+        if (window_mode && state.spill && slots[i] >= state.spill) continue;
         state.slot_age[(size_t) slots[i]] = ++state.age;
         // 诊断：这个专家来自预读区吗？预读区每步重填，所以它**用完就没了** ——
         // 下次再需要就得重读。理想情况应该把它升格到缓存区。

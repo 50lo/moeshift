@@ -1647,12 +1647,15 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
 
     //call early so that topk-moe can be used
     const bool late_weights = arch == LLM_ARCH_QWEN4EXP && moe_slots && moe_decode_phase &&
-        n_tokens == 1 && n_embd == 2048 && n_expert == 256 && n_expert_used == 8 && les_parallel_ffn;
+        n_tokens <= moe_slots->window_max_rows() && n_embd == 2048 && n_expert == 256 && n_expert_used == 8 && les_parallel_ffn;
     if (!late_weights) ggml_build_forward_expand(gf, weights);
 
     ggml_tensor * selected_experts_mm = selected_experts;
     if (moe_slots && moe_slots->uses_layer(il)) {
-        selected_experts_mm = moe_slots->build_slot_ids_tensor(ctx0, selected_experts, il);
+        // The Metal mailbox contains dense top-k rows, even when the sort
+        // produced a strided view into the full expert ranking.
+        auto * ids = late_weights && n_tokens > 1 ? ggml_cont(ctx0, selected_experts) : selected_experts;
+        selected_experts_mm = moe_slots->build_slot_ids_tensor(ctx0, ids, il);
         cb(selected_experts_mm, "ffn_moe_slots", il);
     }
 
@@ -1736,7 +1739,7 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
         !up_exps_b && !gate_exps_b && !up_exps_s && !gate_exps_s && !down_exps_s;
     const bool split_situ = arch == LLM_ARCH_INKLING2_LOOP && type_op == LLM_FFN_SITU &&
         gate_up_exps && !gate_up_exps_b;
-    if (llm_arch_supports_les(arch) && moe_decode_phase && n_tokens == 1 &&
+    if (llm_arch_supports_les(arch) && moe_decode_phase && (n_tokens == 1 || late_weights) &&
         moe_slots && !weight_before_ffn && down_exps && !down_exps_b &&
         (split_swiglu || split_situ) && loras->empty()) {
         // Only this graph may emit signed readiness IDs; ordinary one-token prefill must not.

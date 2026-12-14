@@ -2,6 +2,7 @@
 #include "../../ggml/src/ggml-metal/ggml-metal-impl.h"
 #include "llama-moe-tensor-loader.h"
 #include "llama-moe-slot.h"
+#include "llama-qwen4-verify.h"
 #include "llama-impl.h"
 #include "llama-memory-hybrid-idx.h"
 #include "llama-memory-recurrent.h"
@@ -511,7 +512,7 @@ llama_model_qwen4exp::graph::graph(const llama_model & model, const llm_graph_pa
                 &inject, il);
 
         ggml_tensor * lookahead_next = nullptr;
-        if (moe_slots && moe_slots->lookahead_prefetch_enabled() && moe_decode_phase &&
+        if (moe_slots && moe_slots->lookahead_prefetch_enabled() && moe_decode_phase && n_tokens == 1 &&
             il + 1 < n_main && model.layers[il + 1].ffn_gate_inp != nullptr) {
             ggml_tensor * prefetch_router_logits = build_lora_mm(model.layers[il + 1].ffn_gate_inp, cur);
             cb(prefetch_router_logits, "prefetch_router_logits", il);
@@ -593,11 +594,16 @@ llama_model_qwen4exp::graph_mtp::graph_mtp(const llama_model & model, const llm_
     const auto * mctx = static_cast<const llama_memory_hybrid_idx_context *>(mem->mctx);
     ggml_build_forward_expand(gf, mem->get_recr()->s_copy);
     ggml_tensor * pos = build_inp_pos();
-    ggml_tensor * out_ids = build_inp_out_ids();
+    const bool kv_only = !n_outputs && cparams.embeddings_pre_norm_masked && cparams.mtp_history;
+    ggml_tensor * out_ids = kv_only ? nullptr : build_inp_out_ids();
     ggml_tensor * inject = nullptr;
     ggml_tensor * cur = build_hc_mix(res_hc, layer.hc_attn_norm, layer.hc_attn_down,
             layer.hc_attn_up, layer.hc_attn_inject, &inject, il);
     cur = build_layer_attn(mem->get_attn(), mctx, cur, pos, sections, il);
+    if (kv_only) {
+        // The KV and indexer cache writes are already roots of the graph.
+        return;
+    }
     res_hc = build_hc_combine(res_hc, cur, inject, il);
     cur = build_hc_mix(res_hc, layer.hc_ffn_norm, layer.hc_ffn_down,
             layer.hc_ffn_up, layer.hc_ffn_inject, &inject, il);
@@ -612,7 +618,43 @@ llama_model_qwen4exp::graph_mtp::graph_mtp(const llama_model & model, const llm_
             layer.nextn.hc_head_norm, layer.nextn.hc_head_down, layer.nextn.hc_head_up,
             nullptr, nullptr, il);
     res->t_embd = cur;
-    res->t_logits = build_lora_mm(model.output, cur, model.output_s);
+    if (cparams.mtp_history && n_outputs == 1 && model.output->type == GGML_TYPE_Q6_K &&
+            !model.output_s && loras->empty() && ggml_is_contiguous(model.output)) {
+        // Only draft proposals use a subset. Project every word in the chosen blocks,
+        // keeping original token IDs for the draft sampler.
+        struct blocks_input : llm_graph_input_i {
+            const std::vector<uint32_t> * history;
+            ggml_tensor * ids;
+            void set_input(const llama_ubatch *) override {
+                std::vector<int32_t> selected;
+                selected.reserve(history->size());
+                for (int i = 0; i < qwen4_verify::common; ++i) selected.push_back(i);
+                for (int i = qwen4_verify::common; i < (int) history->size(); ++i)
+                    if ((*history)[i]) selected.push_back(i);
+                for (int i = qwen4_verify::common; selected.size() < qwen4_verify::active; ++i)
+                    if (!(*history)[i]) selected.push_back(i);
+                if (selected.size() > qwen4_verify::active) {
+                    std::nth_element(selected.begin() + qwen4_verify::common, selected.begin() + qwen4_verify::active, selected.end(),
+                        [&](int a, int b) { return (*history)[a] > (*history)[b]; });
+                    selected.resize(qwen4_verify::active);
+                }
+                std::sort(selected.begin() + qwen4_verify::common, selected.end());
+                ggml_backend_tensor_set(ids, selected.data(), 0, ggml_nbytes(ids));
+            }
+            bool can_reuse(const llm_graph_params &) override { return true; }
+        };
+        auto active = std::make_unique<blocks_input>();
+        active->history = cparams.mtp_history;
+        auto * ids = active->ids = ggml_new_tensor_1d(ctx0, GGML_TYPE_I32, qwen4_verify::active);
+        ggml_set_input(ids);
+        res->add_input(std::move(active));
+        auto * weights = ggml_reshape_3d(ctx0, model.output, n_embd, qwen4_verify::block, qwen4_verify::vocab/qwen4_verify::block);
+        auto * scores = ggml_mul_mat_id(ctx0, weights, cur, ids);
+        auto * empty = ggml_fill(ctx0, ggml_new_tensor_2d(ctx0, GGML_TYPE_F32, qwen4_verify::block, qwen4_verify::vocab/qwen4_verify::block), -INFINITY);
+        res->t_logits = ggml_reshape_2d(ctx0, ggml_set_rows(ctx0, empty, scores, ids), qwen4_verify::vocab, 1);
+    } else {
+        res->t_logits = build_lora_mm(model.output, cur, model.output_s);
+    }
     cb(res->t_logits, "result_output", -1);
     ggml_build_forward_expand(gf, res->t_logits);
 }
@@ -657,7 +699,10 @@ public:
 
     void set_input(const llama_ubatch * ubatch) override {
         mctx->get_idx()->set_input_k_idxs(k_idxs, ubatch);
-        mctx->set_input_qsa(cell_blk, blk_cells, blk_pos, bias, ubatch, ratio, blk_bias);
+        // An MTP cache-only update writes the raw keys without scoring them.
+        if (cell_blk->buffer) {
+            mctx->set_input_qsa(cell_blk, blk_cells, blk_pos, bias, ubatch, ratio, blk_bias);
+        }
     }
 
     bool can_reuse(const llm_graph_params & params) override {
@@ -1127,7 +1172,9 @@ ggml_tensor * llama_model_qwen4exp::graph::build_layer_attn_linear(
 
     ggml_tensor * conv_qkv_mix;
     if (use_35b() && n_seqs == 1 && mctx_cur->get_head() == 0 && mctx_cur->get_size() == 1 &&
-            conv_channels == 8192 && conv_kernel_size == 4 && cparams.n_rs_seq == 0 && conv_states_all->ne[1] == 1 &&
+            conv_channels == 8192 && conv_kernel_size == 4 &&
+            (conv_states_all->ne[1] == 1 || (moe_slots->supports_verification() &&
+                conv_states_all->ne[1] == qwen4_verify::rows)) &&
             conv_kernel->type == GGML_TYPE_F32 && ggml_is_contiguous(conv_kernel) &&
             conv_states_all->type == GGML_TYPE_F32 && ggml_is_contiguous(conv_states_all)) {
         auto * history = build_rs(inp, conv_states_all, 3*conv_channels, n_seqs);
@@ -1146,8 +1193,11 @@ ggml_tensor * llama_model_qwen4exp::graph::build_layer_attn_linear(
                             for (int j = 0; j < 4; ++j) y += sample(t+j)*w[c*4+j];
                             ((float *) dst->data)[t*8192+c] = y/(1.0f + std::exp(-y));
                         }
-                        for (int j = 0; j < 3; ++j) {
-                            cache[c*3+j] = sample(dst->ne[1]+j);
+                        const int snapshots = std::min(dst->ne[1], dst->src[3]->ne[1]);
+                        for (int back = 0; back < snapshots; ++back) {
+                            for (int j = 0; j < 3; ++j) {
+                                cache[back*8192*3 + c*3+j] = sample(dst->ne[1] - back + j);
+                            }
                         }
                     }
                 }, 1, nullptr);
@@ -1202,14 +1252,16 @@ ggml_tensor * llama_model_qwen4exp::graph::build_layer_attn_linear(
     cb(v_conv, "v_conv_predelta", il);
 
     ggml_tensor * output;
-    if (use_35b_decode() && n_seqs == 1 && mctx_cur->get_size() == 1 &&
+    if (use_35b() && moe_decode_phase && n_seqs == 1 && mctx_cur->get_size() == 1 &&
             mctx_cur->get_rs_z() < 0 && mctx_cur->get_head() == 0 &&
-            cparams.n_rs_seq == 0 && ssm_states_all->ne[1] == 1 &&
+            (cparams.n_rs_seq == 0 || (moe_slots->supports_verification() &&
+                cparams.n_rs_seq == qwen4_verify::proposals)) &&
+            ssm_states_all->ne[1] == 1 + cparams.n_rs_seq && n_seq_tokens <= ssm_states_all->ne[1] &&
             head_v_dim == 128 && num_v_heads == 32 && q_conv->ne[1] == 16 && k_conv->ne[1] == 16 &&
             ssm_states_all->type == GGML_TYPE_F32 && ggml_is_contiguous(ssm_states_all) &&
             ggml_is_contiguous(q_conv) && ggml_is_contiguous(k_conv)) {
-        ggml_tensor * inputs[] = { q_conv, k_conv, v_conv, gate, beta, ssm_states_all };
-        output = ggml_custom_4d(ctx0, GGML_TYPE_F32, 128, 32, n_seq_tokens, 1, inputs, 6,
+        ggml_tensor * inputs[] = { q_conv, k_conv, v_conv, gate, beta, ssm_states_all, inp->s_copy };
+        output = ggml_custom_4d(ctx0, GGML_TYPE_F32, 128, 32, n_seq_tokens, 1, inputs, 7,
                 [](ggml_tensor * dst, int, int, void *) {
                     const auto * q = (const float *) dst->src[0]->data;
                     const auto * k = (const float *) dst->src[1]->data;
@@ -1217,22 +1269,28 @@ ggml_tensor * llama_model_qwen4exp::graph::build_layer_attn_linear(
                     const auto * g = (const float *) dst->src[3]->data;
                     const auto * b = (const float *) dst->src[4]->data;
                     auto * state = (float *) dst->src[5]->data;
+                    const int first = *(const int32_t *) dst->src[6]->data;
+                    const size_t stride = dst->src[2]->nb[2]/sizeof(float);
                     for (int row = 0; row < 4096; ++row) {
                         const int head = row/128;
-                        const int i = (head%16)*128;
-                        const float decay = std::exp(g[head]);
-                        auto * s = state + row*128;
-                        float dot = 0;
-                        for (int j = 0; j < 128; ++j) {
-                            dot += s[j]*decay*k[i+j];
+                        const float * previous = state + first*4096*128 + row*128;
+                        for (int t = 0; t < dst->ne[2]; ++t) {
+                            const int i = t*2048 + (head%16)*128;
+                            const float decay = std::exp(g[t*32 + head]);
+                            float dot = 0;
+                            for (int j = 0; j < 128; ++j) {
+                                dot += previous[j]*decay*k[i+j];
+                            }
+                            const float delta = (v[t*stride + row] - dot)*b[t*32 + head];
+                            auto * next = state + (dst->ne[2] - 1 - t)*4096*128 + row*128;
+                            float y = 0;
+                            for (int j = 0; j < 128; ++j) {
+                                next[j] = previous[j]*decay + k[i+j]*delta;
+                                y += next[j]*q[i+j];
+                            }
+                            ((float *) dst->data)[t*4096 + row] = y/std::sqrt(128.0f);
+                            previous = next;
                         }
-                        const float delta = (v[row] - dot)*b[head];
-                        float y = 0;
-                        for (int j = 0; j < 128; ++j) {
-                            s[j] = s[j]*decay + k[i+j]*delta;
-                            y += s[j]*q[i+j];
-                        }
-                        ((float *) dst->data)[row] = y/std::sqrt(128.0f);
                     }
                 }, 1, nullptr);
         output->op_params[GGML_MOE_PIPELINE_PARAM] = GGML_QWEN4_STEP;

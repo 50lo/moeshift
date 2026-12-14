@@ -2692,8 +2692,10 @@ kernel void kernel_qwen4_conv(
     }
     if (t == 0) {
         FOR_UNROLL (ushort j = 0; j < 3; ++j) {
-            const uint i = n + j;
-            cache[c*3 + j] = i < 3 ? samples[i] : x[(i - 3)*stride + c];
+            for (uint back = 0; back < min(n, args[2]); ++back) {
+                const uint i = n - back + j;
+                cache[back*8192*3 + c*3 + j] = i < 3 ? samples[i] : x[(i - 3)*stride + c];
+            }
         }
     }
 }
@@ -2702,29 +2704,37 @@ kernel void kernel_qwen4_conv(
 kernel void kernel_qwen4_step(
         device const float * q, device const float * k, device float * out,
         device const float * v, device const float * gate, device const float * beta,
-        device float * state,
+        device float * state, constant uint * args, device const int * initial,
         uint2 group [[threadgroup_position_in_grid]],
         uint2 tid [[thread_position_in_threadgroup]]) {
     const uint h = group.y;
     const uint row = group.x*4 + tid.y;
     const uint off = (h*128 + row)*128 + tid.x*4;
     const uint base = (h%16)*128 + tid.x*4;
-    const float decay = exp(gate[h]);
+    const uint n = args[0];
+    // A rollback selects a prior snapshot. Keep the row in registers as
+    // the destination snapshots (newest first) can overlap the source.
+    const uint from = uint(initial[0])*4096*128;
     float s[4];
-    float sk = 0.0f;
-    FOR_UNROLL (short j = 0; j < 4; ++j) {
-        s[j] = state[off + j]*decay;
-        sk += s[j]*k[base + j];
+    FOR_UNROLL (ushort j = 0; j < 4; ++j) s[j] = state[from + off + j];
+    for (uint t = 0; t < n; ++t) {
+        const uint p = t*2048 + base;
+        const float decay = exp(gate[t*32 + h]);
+        float sk = 0.0f;
+        FOR_UNROLL (short j = 0; j < 4; ++j) {
+            s[j] = s[j]*decay;
+            sk += s[j]*k[p + j];
+        }
+        const float d = (v[t*args[1] + h*128 + row] - simd_sum(sk))*beta[t*32 + h];
+        float y = 0.0f;
+        FOR_UNROLL (short j = 0; j < 4; ++j) {
+            s[j] += k[p + j]*d;
+            y += s[j]*q[p + j];
+            state[(n - 1 - t)*4096*128 + off + j] = s[j];
+        }
+        y = simd_sum(y);
+        if (!tid.x) out[t*4096 + h*128 + row] = y*(1.0f/sqrt(128.0f));
     }
-    const float d = (v[h*128 + row] - simd_sum(sk))*beta[h];
-    float y = 0.0f;
-    FOR_UNROLL (short j = 0; j < 4; ++j) {
-        s[j] += k[base + j]*d;
-        y += s[j]*q[base + j];
-        state[off + j] = s[j];
-    }
-    y = simd_sum(y);
-    if (!tid.x) out[h*128 + row] = y*(1.0f/sqrt(128.0f));
 }
 
 constant short FC_gated_delta_net_ne20 [[function_constant(FC_GATED_DELTA_NET + 0)]];

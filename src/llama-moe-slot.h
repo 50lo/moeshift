@@ -19,6 +19,8 @@ public:
     int  decode_window() const;
     // Shared phase boundary for graph construction and expert installation.
     int window_max_rows() const;
+    bool supports_verification() const;
+    void set_verification(bool active);
     // 0 = off (no next-layer predict / prefetch). 1..16 = predicted experts per layer.
     // Safe between llama_decode calls; in-flight prefetch is drained first.
     void set_lookahead_prefetch_depth(int depth);

@@ -134,6 +134,41 @@ static bool test_qwen4(ggml_backend_t backend, int width) {
     auto * tail = ggml_view_2d(ctx, conv_in, 3, 8192, conv_in->nb[1], nt*sizeof(float));
     compare(ggml_cont(ctx, tail), conv_state, "conv_state");
 
+    // A verification pass can start from an older snapshot, including a
+    // slot that it subsequently overwrites. Compare each saved state and
+    // each result with successive ordinary one-row operations.
+    const int count = width == 3072 ? 3 : 2;
+    auto * snapshots = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, D, 3);
+    auto * initial = ggml_new_tensor_1d(ctx, GGML_TYPE_I32, 1);
+    auto slice = [&](ggml_tensor * t, int start, int n) {
+        return ggml_view_3d(ctx, t, t->ne[0], t->ne[1], n, t->nb[1], t->nb[2], t->nb[2]*start);
+    };
+    ggml_tensor * multi_in[] = {
+        slice(q, 0, count), slice(k, 0, count), slice(v, 0, count),
+        slice(g, 0, count), slice(b, 0, count), snapshots, initial,
+    };
+    auto * multi = ggml_custom_4d(ctx, GGML_TYPE_F32, 128, 32, count, 1, multi_in, 7, nullptr, 1, nullptr);
+    multi->op_params[GGML_MOE_PIPELINE_PARAM] = GGML_QWEN4_STEP;
+    ggml_build_forward_expand(graph, multi);
+
+    auto * tails = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, 3*8192, 3);
+    auto * prefix = ggml_view_2d(ctx, qkv, 8192, count, qkv->nb[1], 0);
+    ggml_tensor * prefix_in[] = {prefix, conv_w, history, tails};
+    auto * prefix_out = ggml_custom_4d(ctx, GGML_TYPE_F32, 8192, count, 1, 1, prefix_in, 4, nullptr, 1, nullptr);
+    prefix_out->op_params[GGML_MOE_PIPELINE_PARAM] = GGML_QWEN4_CONV;
+    compare(ggml_view_2d(ctx, conv, 8192, count, conv->nb[1], 0), prefix_out, "conv_prefix");
+    auto * prev = s;
+    for (int t = 0; t < count; ++t) {
+        const int back = count - 1 - t;
+        auto at = [&](ggml_tensor * x) { return slice(x, t, 1); };
+        auto * one = ggml_gated_delta_net(ctx, at(q), at(k), at(v), at(g), at(b), prev);
+        compare(ggml_view_1d(ctx, one, 4096, 0), at(multi), "gdn_verified_row");
+        prev = ggml_view_3d(ctx, one, D, 1, 1, D*sizeof(float), D*sizeof(float), 4096*sizeof(float));
+        compare(prev, ggml_view_1d(ctx, snapshots, D, back*snapshots->nb[1]), "gdn_rollback");
+        auto * expected = ggml_view_2d(ctx, conv_in, 3, 8192, conv_in->nb[1], (t + 1)*sizeof(float));
+        compare(ggml_cont(ctx, expected), ggml_view_1d(ctx, tails, 3*8192, back*tails->nb[1]), "conv_rollback");
+    }
+
     auto * tile_w = ggml_new_tensor_3d(ctx, GGML_TYPE_F32, 64, 64, 256);
     auto * tile_x = ggml_new_tensor_3d(ctx, GGML_TYPE_F32, 64, 1, nt);
     auto * tile_ids = ggml_new_tensor_2d(ctx, GGML_TYPE_I32, 8, nt);
@@ -178,6 +213,9 @@ static bool test_qwen4(ggml_backend_t backend, int width) {
     std::vector<float> state(D);
     ggml_backend_tensor_get(s, state.data(), 0, ggml_nbytes(s));
     ggml_backend_tensor_set(cache, state.data(), 0, ggml_nbytes(s));
+    const int32_t start = count - 1;
+    ggml_backend_tensor_set(initial, &start, 0, sizeof(start));
+    ggml_backend_tensor_set(snapshots, state.data(), start*snapshots->nb[1], ggml_nbytes(s));
 
     if (ggml_backend_graph_compute(backend, graph) != GGML_STATUS_SUCCESS) throw std::runtime_error("graph failed");
     bool ok = true;
