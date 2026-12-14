@@ -382,7 +382,12 @@ static int ggml_metal_op_encode_impl(ggml_metal_op_t ctx, int idx) {
                     }
                     uint32_t args[] = { uint32_t(node->ne[2]), uint32_t(node->src[2]->nb[2]/sizeof(float)) };
                     ggml_metal_encoder_set_bytes(ctx->enc, args, sizeof(args), 7);
-                    ggml_metal_encoder_set_buffer(ctx->enc, ggml_metal_get_buffer_id(node->src[6] ? node->src[6] : node->src[5]), 8);
+                    if (node->src[6]) {
+                        ggml_metal_encoder_set_buffer(ctx->enc, ggml_metal_get_buffer_id(node->src[6]), 8);
+                    } else {
+                        int32_t first = 0;
+                        ggml_metal_encoder_set_bytes(ctx->enc, &first, sizeof(first), 8);
+                    }
                     ggml_metal_encoder_dispatch_threadgroups(ctx->enc, 32, 32, 1, 32, 4, 1);
                 } else if (kind == GGML_QWEN4_INJECT4) {
                     int stride = node->src[2]->nb[1]/sizeof(float);
@@ -2215,9 +2220,12 @@ int ggml_metal_op_pool_2d(ggml_metal_op_t ctx, int idx) {
 
 int ggml_metal_op_mul_mat(ggml_metal_op_t ctx, int idx) {
     ggml_tensor * op = ctx->node(idx);
+    // Batch the verification positions on the third axis. This retains
+    // the single-position pipeline, row strides and SIMD reduction order,
+    // including projections with several input columns per token.
     ggml_tensor out, rhs;
     const int rows = ctx->rows;
-    if (rows > 1 && op->ne[1] % rows == 0 && op->ne[2] == 1 && op->ne[3] == 1) {
+    if (rows > 1 && op->src[0]->ne[2] == 1 && op->ne[1] % rows == 0 && op->ne[2] == 1 && op->ne[3] == 1) {
         out = *op;
         rhs = *op->src[1];
         rhs.ne[1] /= rows;

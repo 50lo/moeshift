@@ -129,6 +129,7 @@ int main(int argc, char ** argv) {
     ++argv;
     worker_parent_guard parent_guard;
 
+    bool spec_explicit = false;
     bool use_mtp = false;
     for (int i = 1; i < argc; ++i) {
         const std::string option(argv[i]);
@@ -147,6 +148,7 @@ int main(int argc, char ** argv) {
                 std::cerr << "moeshift: spec-type must be none or draft-mtp\n";
                 return 1;
             }
+            spec_explicit = true;
             use_mtp = value == "draft-mtp";
         }
     }
@@ -166,9 +168,6 @@ int main(int argc, char ** argv) {
     setenv("LLAMA_MOE_F_NOCACHE", "0", 1);
 
     params.speculative = {};
-    if (use_mtp) {
-        params.speculative.types = { COMMON_SPECULATIVE_TYPE_DRAFT_MTP };
-    }
     const bool streaming_experts = !params.moe_experts.empty();
 #ifdef LLAMA_LES_METAL_KEEPALIVE
     std::unique_ptr<gpu_keepalive> keepalive;
@@ -180,18 +179,38 @@ int main(int argc, char ** argv) {
         const auto key = metadata ? gguf_find_key(metadata.get(), "general.architecture") : -1;
         const auto arch = key >= 0 && gguf_get_kv_type(metadata.get(), key) == GGUF_TYPE_STRING
             ? llm_arch_from_string(gguf_get_val_str(metadata.get(), key)) : LLM_ARCH_UNKNOWN;
-        if (streaming_experts && arch == LLM_ARCH_QWEN4EXP && params.les_prefill_bank == 256 &&
-            params.les_decode_bank == 0 && params.model.path.find("IQ3_XXS") != std::string::npos) {
-            const auto idx = gguf_find_key(metadata.get(), "qwen4exp.embedding_length");
-            if (idx >= 0 && gguf_get_val_u32(metadata.get(), idx) == 2048) {
+        // Only select MTP implicitly for the measured SSD profile. An explicit
+        // spec-type takes precedence, including "none" for ordinary decode.
+        const auto enabled = [](const char * name, const char * expected) {
+            const char * value = std::getenv(name);
+            return value && std::string(value) == expected;
+        };
+        const bool auto_mtp = !spec_explicit && enabled("LLAMA_MOE_PROTECTED_SLOTS", "6") &&
+                enabled("LLAMA_MOE_PREFILL_PIPELINE", "1") && enabled("LLAMA_MOE_DECODE_WINDOW", "12") &&
+                enabled("LLAMA_MOE_LOOKAHEAD_PREFETCH", "1") && enabled("LLAMA_MOE_LOOKAHEAD_PREFETCH_DEPTH", "3");
+        if ((auto_mtp || use_mtp) && streaming_experts && arch == LLM_ARCH_QWEN4EXP &&
+                params.les_prefill_bank == 256 && params.les_decode_bank == 0) {
+            const auto matches = [&](const char * name, uint32_t expected) {
+                const auto idx = gguf_find_key(metadata.get(), name);
+                return idx >= 0 && gguf_get_kv_type(metadata.get(), idx) == GGUF_TYPE_UINT32 &&
+                    gguf_get_val_u32(metadata.get(), idx) == expected;
+            };
+            if (matches("general.file_type", LLAMA_FTYPE_MOSTLY_IQ3_XXS) &&
+                    matches("qwen4exp.embedding_length", 2048) && matches("qwen4exp.expert_count", 256) &&
+                    matches("qwen4exp.expert_used_count", 8) && matches("qwen4exp.block_count", 41) &&
+                    matches("qwen4exp.nextn_predict_layers", 1)) {
                 use_mtp = true;
-                params.speculative.types = { COMMON_SPECULATIVE_TYPE_DRAFT_MTP };
                 params.speculative.draft.n_max = 2;
+                std::cerr << "moeshift: Qwen4 IQ3_XXS draft-mtp n_max=2 ("
+                          << (auto_mtp ? "automatic" : "explicit") << ")\n";
             }
         }
         if (use_mtp && arch != LLM_ARCH_QWEN4EXP) {
             std::cerr << "moeshift: spec-type draft-mtp requires a qwen4exp GGUF model\n";
             return 1;
+        }
+        if (use_mtp) {
+            params.speculative.types = { COMMON_SPECULATIVE_TYPE_DRAFT_MTP };
         }
         if (streaming_experts && !llm_arch_supports_les(arch)) {
             std::cerr << "moeshift: moe-experts requires a qwen4exp, qwen35moe or inkling2_loop GGUF model\n";

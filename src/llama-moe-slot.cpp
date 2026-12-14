@@ -6,6 +6,7 @@
 #include "ggml-backend.h"
 #include "llama-impl.h"
 #include "llama-model.h"
+#include "llama-qwen4-verify.h"
 #include "llama-moe-experts.h"
 
 #include <algorithm>
@@ -1979,10 +1980,13 @@ install_timing start_demand(
         if (!model.output || !model.output->buffer || ggml_nbytes(model.output) < pitch ||
             !lookup_metal_buf_fn(model.output->buffer, "ggml_backend_metal_buffer_park") ||
             ggml_backend_buffer_get_size(model.output->buffer) > ggml_nbytes(model.output) + 2*16384) return;
-        if (model.hparams.nextn_predict_layers == 1) {
-            if (bytes + 25*pitch/n_expert > ggml_backend_buffer_get_size(buffer)) return;
-            supports_verification = true;
-        }
+        // The extra stride aligns a shared spill area for up to 3 x 8 routes.
+        const size_t overflow = (qwen4_verify::max_routes + 1)*pitch/n_expert;
+        supports_verification = qwen4_verify::supported(model) &&
+                bytes + overflow <= ggml_backend_buffer_get_size(buffer) &&
+                std::all_of(layers.begin(), layers.end(), [](const layer_state & st) {
+                    return !st.enabled || st.protected_cache.enabled();
+                });
         output_buffer = model.output->buffer;
         prompt_bytes = 2*pitch;
         for (int il = 0; il < n; ++il) {
@@ -2013,7 +2017,7 @@ install_timing start_demand(
                 if (!st.enabled) continue;
                 st.spill = (data + decode_bytes - st.decode_pack + st.dec_pack_stride - 1)/st.dec_pack_stride;
             }
-            decode_bytes += 25*pitch/n_expert;
+            decode_bytes += overflow;
         }
         moe_log("packed streaming: prompt=%zu decode=%zu", prompt_bytes, decode_bytes);
     }
@@ -3191,7 +3195,7 @@ void llama_moe_slot_runtime::process(
                 for (const auto & read : pending) if (read.expert == expert) id = read.slot;
                 if (id == state.spill + transient) {
                     ++transient;
-                    GGML_ASSERT(transient <= 24);
+                    GGML_ASSERT(transient <= qwen4_verify::max_routes);
                     pending.push_back({expert,id});
                 }
                 slots[pos] = id;

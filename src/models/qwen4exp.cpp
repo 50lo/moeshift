@@ -2,6 +2,7 @@
 #include "../../ggml/src/ggml-metal/ggml-metal-impl.h"
 #include "llama-moe-tensor-loader.h"
 #include "llama-moe-slot.h"
+#include "llama-qwen4-verify.h"
 #include "llama-impl.h"
 #include "llama-memory-hybrid-idx.h"
 #include "llama-memory-recurrent.h"
@@ -1167,7 +1168,9 @@ ggml_tensor * llama_model_qwen4exp::graph::build_layer_attn_linear(
 
     ggml_tensor * conv_qkv_mix;
     if (use_35b() && n_seqs == 1 && mctx_cur->get_head() == 0 && mctx_cur->get_size() == 1 &&
-            conv_channels == 8192 && conv_kernel_size == 4 && (conv_states_all->ne[1] == 1 || conv_states_all->ne[1] == 3) &&
+            conv_channels == 8192 && conv_kernel_size == 4 &&
+            (conv_states_all->ne[1] == 1 || (moe_slots->supports_verification() &&
+                conv_states_all->ne[1] == qwen4_verify::rows)) &&
             conv_kernel->type == GGML_TYPE_F32 && ggml_is_contiguous(conv_kernel) &&
             conv_states_all->type == GGML_TYPE_F32 && ggml_is_contiguous(conv_states_all)) {
         auto * history = build_rs(inp, conv_states_all, 3*conv_channels, n_seqs);
@@ -1186,8 +1189,11 @@ ggml_tensor * llama_model_qwen4exp::graph::build_layer_attn_linear(
                             for (int j = 0; j < 4; ++j) y += sample(t+j)*w[c*4+j];
                             ((float *) dst->data)[t*8192+c] = y/(1.0f + std::exp(-y));
                         }
-                        for (int j = 0; j < 3; ++j) {
-                            cache[c*3+j] = sample(dst->ne[1]+j);
+                        const int snapshots = std::min(dst->ne[1], dst->src[3]->ne[1]);
+                        for (int back = 0; back < snapshots; ++back) {
+                            for (int j = 0; j < 3; ++j) {
+                                cache[back*8192*3 + c*3+j] = sample(dst->ne[1] - back + j);
+                            }
                         }
                     }
                 }, 1, nullptr);
@@ -1244,7 +1250,7 @@ ggml_tensor * llama_model_qwen4exp::graph::build_layer_attn_linear(
     ggml_tensor * output;
     if (use_35b() && moe_decode_phase && n_seqs == 1 && mctx_cur->get_size() == 1 &&
             mctx_cur->get_rs_z() < 0 && mctx_cur->get_head() == 0 &&
-            ssm_states_all->ne[1] == 1 + cparams.n_rs_seq &&
+            ssm_states_all->ne[1] == 1 + cparams.n_rs_seq && n_seq_tokens <= ssm_states_all->ne[1] &&
             head_v_dim == 128 && num_v_heads == 32 && q_conv->ne[1] == 16 && k_conv->ne[1] == 16 &&
             ssm_states_all->type == GGML_TYPE_F32 && ggml_is_contiguous(ssm_states_all) &&
             ggml_is_contiguous(q_conv) && ggml_is_contiguous(k_conv)) {
@@ -1257,22 +1263,28 @@ ggml_tensor * llama_model_qwen4exp::graph::build_layer_attn_linear(
                     const auto * g = (const float *) dst->src[3]->data;
                     const auto * b = (const float *) dst->src[4]->data;
                     auto * state = (float *) dst->src[5]->data;
+                    const int first = *(const int32_t *) dst->src[6]->data;
+                    const size_t stride = dst->src[2]->nb[2]/sizeof(float);
                     for (int row = 0; row < 4096; ++row) {
                         const int head = row/128;
-                        const int i = (head%16)*128;
-                        const float decay = std::exp(g[head]);
-                        auto * s = state + row*128;
-                        float dot = 0;
-                        for (int j = 0; j < 128; ++j) {
-                            dot += s[j]*decay*k[i+j];
+                        const float * previous = state + first*4096*128 + row*128;
+                        for (int t = 0; t < dst->ne[2]; ++t) {
+                            const int i = t*2048 + (head%16)*128;
+                            const float decay = std::exp(g[t*32 + head]);
+                            float dot = 0;
+                            for (int j = 0; j < 128; ++j) {
+                                dot += previous[j]*decay*k[i+j];
+                            }
+                            const float delta = (v[t*stride + row] - dot)*b[t*32 + head];
+                            auto * next = state + (dst->ne[2] - 1 - t)*4096*128 + row*128;
+                            float y = 0;
+                            for (int j = 0; j < 128; ++j) {
+                                next[j] = previous[j]*decay + k[i+j]*delta;
+                                y += next[j]*q[i+j];
+                            }
+                            ((float *) dst->data)[t*4096 + row] = y/std::sqrt(128.0f);
+                            previous = next;
                         }
-                        const float delta = (v[row] - dot)*b[head];
-                        float y = 0;
-                        for (int j = 0; j < 128; ++j) {
-                            s[j] = s[j]*decay + k[i+j]*delta;
-                            y += s[j]*q[i+j];
-                        }
-                        ((float *) dst->data)[row] = y/std::sqrt(128.0f);
                     }
                 }, 1, nullptr);
         output->op_params[GGML_MOE_PIPELINE_PARAM] = GGML_QWEN4_STEP;
