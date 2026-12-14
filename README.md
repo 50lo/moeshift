@@ -19,7 +19,7 @@ finished a 256-token reply in **7.10 s**. The test used the IQ3_XXS model
 in the demo, with no prompt cache or speculative decoding.
 
 | Input tokens | Time to first token (TTFT) | Generation | Processing | Peak worker RAM |
-|---:|---:|---:|---:|
+|---:|---:|---:|---:|---:|
 | 521–523 | **1.33 s** | **36.03 tok/s** | **737 tok/s** | **3.43 GB** |
 
 Speeds and latencies are medians of three requests.
