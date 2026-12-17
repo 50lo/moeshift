@@ -52,8 +52,9 @@ they do not replace selected experts or remove required computation. Expert
 preparation preserves the original quantized weight bytes.
 
 The supported application boundary is macOS on Apple Silicon with Metal and
-localhost HTTP access. Inference parallelism is fixed to one; speculative
-decoding is not part of the MoEShift execution settings.
+localhost HTTP access. Inference parallelism is fixed to one.
+[Qwen4 MTP verification](les/qwen4-verification.md) requires an explicit request
+in the model configuration.
 
 ## 2. Component model
 
@@ -157,17 +158,28 @@ from replacement while it is needed.
 
 ### Resident/missing overlap
 
-The optimized single-token decode graph separates selected experts into
-resident and missing work on Metal. Other graph shapes use ordinary expert
-execution.
+Metal separates selected experts into resident and missing work during
+single-token decode and supported Qwen4 verification batches.
 
-On Qwen4-35B-A3B, Metal publishes the eight selected IDs in shared memory.
-The CPU polls for those IDs, maps them to slots and signals the queued
-resident work. The CPU can publish those slot IDs while the previous Metal
-command buffer is still finishing. Each layer therefore keeps its own ID
-storage for the lifetime of the graph, separate from temporary routing weights.
-Dispatch workers read missing weights directly into their slots.
-Only the missing phase waits for the last reader. Polling can increase CPU use.
+On Qwen4-35B-A3B, Metal publishes the selected expert IDs in shared memory.
+Each layer retains a dedicated slot tensor for the lifetime of the graph.
+Split decode uses separate regions of the router buffer for published IDs,
+CPU-written slots and GPU-resolved hits. None of these can overlap temporary
+routing weights while the preceding command buffer finishes.
+
+For packed IQ3_XXS, Metal resolves resident slots from a snapshot taken
+after prefetch reservations and can start those experts immediately. The
+CPU assigns later completions to the missing phase. Other layouts wait for
+CPU mapping before resident work starts. Dispatch workers read missing
+weights directly into their slots. Only the missing phase waits for the
+last read. The CPU polls the shared IDs, which can increase CPU usage.
+
+For packed Qwen4-35B-A3B the GPU publishes IDs and computes resident experts in
+one command buffer. On macOS, the loader checks whether all pages of a requested
+expert are resident in a read-only mapping of its packed file. On a hit, two
+workers can copy disjoint halves to the same slot. A cold or unavailable mapping
+uses the existing descriptor reader. Clean file pages remain reclaimable by
+macOS. The mappings do not reserve Metal storage for the full files.
 
 ```mermaid
 sequenceDiagram
@@ -201,10 +213,39 @@ The phase vocabulary is shared across scheduling and execution:
 | `RESIDENT` | Compute selected experts whose weights are already available. |
 | `MISSING` | Compute the remaining selected experts after their reads complete. |
 
-Qwen4-35B-A3B also reads independent PLE embedding pages concurrently within
-the existing cache budget. During single-token decode, Metal pools four Q8_0
-indexer keys in one pass and the graph reads single-row recurrent state
-directly when no reset or copy is needed.
+Qwen4-35B-A3B reads independent PLE embeddings concurrently. For the hashed
+128-column BF16 table, the 32 MiB data cache stores individual 256-byte rows.
+The row index and eviction metadata use additional memory. During single-token
+decode, Metal pools four Q8_0 indexer keys in one pass. Sparse Q8_0 attention
+walks visible cells in their original order and skips entries masked with
+negative infinity. The graph reads single-row recurrent state directly when
+no reset or copy is needed.
+
+The Qwen4 decode graph groups four output rows of compatible IQ4_XS and Q5_K
+attention projections. For 512-column IQ3_S expert projections it splits a
+SIMD group into two sets of 16 lanes and reduces each row separately.
+The final expert reduction combines resident and missing contributions in
+router order. Other shapes use the existing Metal operations.
+
+When a fresh single-sequence prefill starts with empty recurrent state and
+MTP off, the linear attention layers read one shared zero row and write their
+individual convolution and recurrent caches. For Qwen4-35B-A3B prefill,
+Metal reuses query and key loads across four
+independent recurrent state rows. The graph uses strided views of the
+combined linear attention projection. It fuses the four-stream gate and
+the weighted sum of eight experts to avoid large intermediate tensors.
+The sparse indexer uses the same block-to-cell mapping, masking and
+top-k comparisons, including ties at the cutoff. For large batches, tiled
+Flash Attention reuses the half-precision values unpacked from Q8_0 keys
+and values across query tiles. The persistent KV cache stays in Q8_0.
+The Metal regression test compares these operations with their original
+graphs on synthetic inputs.
+
+For the streamed 35B profile, the prefill graph groups routed token indices
+into tiles of up to 32 entries per expert. The single-token path updates the
+convolution history and recurrent state in place when there is one active
+sequence and no rollback history to retain. The Metal tests check both the
+output and the updated state.
 
 ## 6. Expert caches and phase transitions
 
@@ -212,8 +253,9 @@ Prefill processes prompt microbatches using a shared expert bank. Decode uses
 smaller expert windows to limit the memory required for token generation.
 
 Qwen4 uses 256 prefill slots, Flash Next uses 512 and Inkling uses 128.
-Decode retains zero shared slots. Each layer or loop visit budgets 15 recent
-slots and 6 protected slots for Qwen4 and Inkling, or 24 for Flash Next.
+Decode retains zero shared slots. Each layer or loop visit budgets 15 base
+slots plus 6 extra slots for Qwen4 and Inkling, or 24 extra slots for Flash Next.
+Packed Qwen4 uses 11 recent and 10 protected slots with the default settings.
 
 Inkling combines the 21-slot budgets of repeated visits into one 63-slot
 window per looped block. Later visits use resident experts directly. See the
@@ -260,7 +302,13 @@ Phase transitions drain demand and lookahead work before changing memory ranges.
 Mappings and replacement history are invalidated where the backing expert cache
 is reset. Unused shared-bank pages become reclaimable while virtual addresses
 remain reserved. A later prefill restores the ranges before they are used.
-Decode windows have a separate allocation from the shared bank.
+The usual layout allocates decode windows separately. When the 40-layer
+Qwen4-35B-A3B IQ3_XXS layout fits one Metal bank, packed prefill and decode
+reuse its storage. Two alternating buffers accept complete layer reads during
+pipelined prefill. Metal releases the output weight view while both are active
+and restores it before the final projection. Decode uses per-layer windows
+with the expert stride from the manifest. Each miss needs one contiguous
+expert read. The original slot reader handles incompatible layouts.
 
 The prefill pipeline also stages upcoming expert reads to overlap storage access
 with current-layer computation. Its staging memory and the graph's temporary

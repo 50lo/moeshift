@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Benchmark runner checks with a local fake MoEShift process; no model needed."""
 
+import hashlib
 import http.server
 import json
 import os
@@ -74,7 +75,12 @@ def fake_server():
     if config.get('mode') == 'exit':
         return
     with http.server.HTTPServer(('127.0.0.1', port), Handler) as server:
-        server.serve_forever(poll_interval=0.05)
+        if config.get('worker'):
+            print('worker ready', flush=True)
+            with subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(20)']):
+                server.serve_forever(poll_interval=0.05)
+        else:
+            server.serve_forever(poll_interval=0.05)
 
 
 class BenchmarkTest(unittest.TestCase):
@@ -104,6 +110,55 @@ class BenchmarkTest(unittest.TestCase):
 
     def read_events(self):
         return [json.loads(line) for line in self.events.read_text().splitlines()]
+
+    @unittest.skipUnless(sys.platform == 'darwin', 'macOS process accounting')
+    def test_qwen4_memory(self):
+        for mode in ('ok', 'cached', 'early-stop'):
+            with self.subTest(mode=mode):
+                self.config.write_text(json.dumps({'events': str(self.events), 'worker': True, 'mode': mode}))
+                command = [sys.executable, str(ROOT / 'benchmarks/qwen4-memory.py'),
+                           '--binary', str(self.binary), '--config', str(self.config),
+                           '--port', str(self.port), '--model', 'test-qwen4']
+                result = subprocess.run(command, capture_output=True, text=True, timeout=20)
+                self.assertIn('stopped', self.read_events()[-1])
+                if mode != 'ok':
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertEqual(result.stdout, '')
+                    continue
+                self.assertEqual(result.returncode, 0, result.stderr)
+                report = json.loads(result.stdout)
+                self.assertNotIn('private-user', result.stdout)
+                self.assertGreater(report['worker_peak_physical_footprint_bytes'], 0)
+                self.assertEqual(report['generated_tokens'], 512)
+                self.assertEqual(report['decode_tokens_per_second'], 512)
+                self.assertEqual(report['prefill_tokens_per_second'], 600)
+                expected = json.loads((ROOT / 'benchmarks/long.json').read_text())
+                expected['model'] = 'test-qwen4'
+                self.assertEqual([e['request'] for e in self.read_events() if 'request' in e], [expected])
+
+    @unittest.skipUnless(sys.platform == 'darwin', 'macOS process accounting')
+    def test_qwen4_sustained_and_reference(self):
+        self.config.write_text(json.dumps({'events': str(self.events), 'worker': True}))
+        command = [sys.executable, str(ROOT / 'benchmarks/qwen4-memory.py'),
+                   '--binary', str(self.binary), '--config', str(self.config),
+                   '--port', str(self.port), '--prompt', 'short', '--expect-sha256']
+        digest = hashlib.sha256(b'private-user').hexdigest()
+        result = subprocess.run(command + [digest, '--runs', '3'], capture_output=True, text=True, timeout=20)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        report = json.loads(result.stdout)
+        self.assertEqual(report['warmup']['response_sha256'], digest)
+        self.assertEqual(len(report['runs']), 3)
+        self.assertEqual(report['median']['prefill_tokens_per_second'], 200)
+        self.assertEqual(report['median']['decode_tokens_per_second'], 512/3)
+        self.assertGreaterEqual(report['worker_peak_physical_footprint_bytes'],
+                                report['warmup']['worker_peak_physical_footprint_bytes'])
+        self.assertNotIn('private-user', result.stdout)
+        failed = subprocess.run(command + ['0'*64, '--checkpoints'], capture_output=True, text=True, timeout=20)
+        self.assertNotEqual(failed.returncode, 0)
+        self.assertIn('Unexpected response SHA-256', failed.stderr)
+        requests = [e['request'] for e in self.read_events() if 'request' in e]
+        self.assertEqual([r['cache_prompt'] for r in requests], [False]*4 + [True])
+        self.assertEqual(requests[0]['messages'], json.loads((ROOT / 'benchmarks/short.json').read_text())['messages'])
 
     def test_sequence_medians_and_privacy(self):
         result = self.run_benchmark()

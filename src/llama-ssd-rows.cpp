@@ -17,7 +17,8 @@
 #endif
 
 struct llama_ssd_rows::impl {
-    static constexpr size_t page_size = 16384;
+    size_t page_size = 16384;
+    uint64_t page_origin = 0;
     struct page { uint64_t offset; std::vector<uint8_t> data; };
     int fd = -1;
     uint64_t offset, end, file_size;
@@ -32,7 +33,7 @@ struct llama_ssd_rows::impl {
     ~impl() { if (fd >= 0) close(fd); }
 
     page & reserve(uint64_t pos, bool & miss) {
-        const uint64_t aligned = pos / page_size * page_size;
+        const uint64_t aligned = page_origin + (pos - page_origin) / page_size * page_size;
         auto found = pages.find(aligned);
         if (found != pages.end()) {
             miss = false;
@@ -83,13 +84,15 @@ struct llama_ssd_rows::impl {
     }
 
 #ifdef __APPLE__
+    static constexpr size_t gather_rows = 256;
+
     // At most two pages per row. The mutex and the batch bound keep every
     // reserved page in the LRU until all the disjoint reads have finished.
     void gather(const int32_t * ids, size_t count) {
         struct batch {
             impl * reader;
-            page * targets[32];
-            size_t sizes[32];
+            page * targets[2*gather_rows];
+            size_t sizes[2*gather_rows];
         } work{this, {}, {}};
         size_t n = 0;
         for (size_t i = 0; i < count; ++i) {
@@ -122,7 +125,7 @@ struct llama_ssd_rows::impl {
 llama_ssd_rows::llama_ssd_rows(int fd, uint64_t offset, ggml_type type, int64_t columns,
                              int64_t rows, size_t cache_bytes) : pimpl(new impl) {
     auto & p = *pimpl;
-    if (columns <= 0 || rows <= 0 || cache_bytes < impl::page_size ||
+    if (columns <= 0 || rows <= 0 || cache_bytes < p.page_size ||
         type < 0 || type >= GGML_TYPE_COUNT || columns % ggml_blck_size(type)) {
         throw std::invalid_argument("invalid PLE SSD row geometry or cache budget");
     }
@@ -137,7 +140,13 @@ llama_ssd_rows::llama_ssd_rows(int fd, uint64_t offset, ggml_type type, int64_t 
     p.decode = ggml_get_type_traits(type)->to_float;
     if (!p.decode && type != GGML_TYPE_F32) throw std::invalid_argument("unsupported PLE SSD type");
     p.offset = offset; p.end = offset + uint64_t(rows)*p.row_bytes; p.file_size = st.st_size;
-    p.columns = columns; p.rows = rows; p.capacity = cache_bytes / impl::page_size;
+    // Qwen4 hashes each head into a separate part of the BF16 table.
+    // Neighbouring rows rarely share a request, so cache just the selected row.
+    if (type == GGML_TYPE_BF16 && columns == 128) {
+        p.page_size = p.row_bytes;
+        p.page_origin = offset;
+    }
+    p.columns = columns; p.rows = rows; p.capacity = cache_bytes / p.page_size;
     p.fd = dup(fd);
     if (p.fd < 0) throw std::runtime_error("cannot duplicate PLE SSD descriptor");
 #ifdef __APPLE__
@@ -157,10 +166,13 @@ void llama_ssd_rows::read_rows(const int32_t * ids, size_t count, float * output
     }
     std::lock_guard<std::mutex> lock(p.mutex);
     std::vector<uint8_t> row(p.row_bytes);
+#ifdef __APPLE__
+    const size_t batch = std::min(p.capacity/2, impl::gather_rows);
+#endif
     for (size_t i = 0; i < count; ++i) {
 #ifdef __APPLE__
-        if (p.capacity >= 32 && p.row_bytes <= impl::page_size && i % 16 == 0) {
-            p.gather(ids + i, std::min<size_t>(16, count - i));
+        if (p.capacity >= 32 && p.row_bytes <= p.page_size && i % batch == 0) {
+            p.gather(ids + i, std::min(batch, count - i));
         }
 #endif
         const uint64_t pos = p.offset + uint64_t(ids[i])*p.row_bytes;
@@ -168,7 +180,7 @@ void llama_ssd_rows::read_rows(const int32_t * ids, size_t count, float * output
         while (done < p.row_bytes) {
             const auto & page = p.get(pos + done);
             const size_t within = pos + done - page.offset;
-            const size_t n = std::min(p.row_bytes - done, impl::page_size - within);
+            const size_t n = std::min(p.row_bytes - done, p.page_size - within);
             memcpy(row.data() + done, page.data.data() + within, n);
             done += n;
         }
@@ -178,7 +190,7 @@ void llama_ssd_rows::read_rows(const int32_t * ids, size_t count, float * output
 }
 size_t llama_ssd_rows::cached_bytes() const {
     std::lock_guard<std::mutex> lock(pimpl->mutex);
-    return pimpl->lru.size()*impl::page_size;
+    return pimpl->lru.size()*pimpl->page_size;
 }
 uint64_t llama_ssd_rows::bytes_read() const {
     std::lock_guard<std::mutex> lock(pimpl->mutex);
