@@ -3149,6 +3149,31 @@ int ggml_metal_op_flash_attn_ext(ggml_metal_op_t ctx, int idx) {
 
         auto pipeline = ggml_metal_library_get_pipeline_flash_attn_ext(lib, op, has_mask, has_sinks, has_bias, has_scap, has_kvpad, nsg);
 
+        if (op->op_params[GGML_MOE_PIPELINE_PARAM] == GGML_QWEN4_TILES && nqptg == 8 && ncpsg == 64 &&
+                ne00 == 256 && ne10 == 256 && ne20 == 256 && ne02 == 16 && ne12 == 2 && ne03 == 1 &&
+                ne30 == ne11 && ne32 == 1 && ne33 == 1 && ne13 == 1 && ne23 == 1 &&
+                nb11 == 1024 && nb21 == 1024 && nb30 == sizeof(ggml_fp16_t) &&
+                op->src[1]->type == GGML_TYPE_F16 && has_mask && !has_sinks && !has_bias && !has_scap &&
+                !has_kvpad && !relative_table && props_dev->max_theadgroup_memory_size >= 28672) {
+            const bool grouped = ne11 >= 6144;
+            const char * name = grouped ? "kernel_qwen4_gqa" : "kernel_qwen4_attn16";
+            auto tiled = ggml_metal_library_get_pipeline(lib, name);
+            if (!tiled.pipeline) tiled = ggml_metal_library_compile_pipeline(lib, name, name, nullptr);
+            if (tiled.pipeline) {
+                ggml_metal_encoder_set_pipeline(enc, tiled);
+                ggml_metal_encoder_set_bytes(enc, &args, sizeof(args), 0);
+                ggml_metal_encoder_set_buffer(enc, bid_src0, 1);
+                ggml_metal_encoder_set_buffer(enc, bid_src1, 2);
+                ggml_metal_encoder_set_buffer(enc, bid_src2, 3);
+                ggml_metal_encoder_set_buffer(enc, bid_src3, 4);
+                ggml_metal_encoder_set_buffer(enc, bid_blk, 5);
+                ggml_metal_encoder_set_buffer(enc, bid_dst, 6);
+                if (grouped) ggml_metal_encoder_dispatch_threadgroups(enc, ne01, ne12, 1, 32, 4, 1);
+                else ggml_metal_encoder_dispatch_threadgroups(enc, (ne01 + 15)/16, ne02, 1, 32, 8, 1);
+                return 1;
+            }
+        }
+
         ggml_metal_encoder_set_pipeline(enc, pipeline);
         ggml_metal_encoder_set_bytes   (enc, &args, sizeof(args), 0);
         ggml_metal_encoder_set_buffer  (enc, bid_src0, 1);
@@ -4690,6 +4715,23 @@ int ggml_metal_op_top_k(ggml_metal_op_t ctx, int idx) {
     if (op->op_params[GGML_MOE_PIPELINE_PARAM] == GGML_QWEN4_QSA4 &&
             ne00 >= 1024 && nth == 1024 && top_k >= 1024 &&
             ne02 == 1 && ne03 == 1 && ggml_is_contiguous(op->src[0])) {
+        if (ne01 >= 128 && top_k == 2051 &&
+                op->src[0]->op == GGML_OP_CUSTOM && op->src[0]->op_params[GGML_MOE_PIPELINE_PARAM] == GGML_QWEN4_QSA4) {
+            const char * select = ne00 <= 6144 ? "kernel_qwen4_select6" :
+                        ne00 <= 24576 ? "kernel_qwen4_select24" :
+                        ne00 <= 65536 ? "kernel_qwen4_select64" : "kernel_qwen4_select_long";
+            auto pick = ggml_metal_library_get_pipeline(lib, select);
+            if (!pick.pipeline) pick = ggml_metal_library_compile_pipeline(lib, select, select, nullptr);
+            if (pick.pipeline && ggml_metal_pipeline_max_theads_per_threadgroup(pick) >= nth) {
+                int32_t dims[] = { ne00, top_k };
+                ggml_metal_encoder_set_pipeline(enc, pick);
+                ggml_metal_encoder_set_bytes(enc, dims, sizeof(dims), 0);
+                ggml_metal_encoder_set_buffer(enc, bid_src0, 1);
+                ggml_metal_encoder_set_buffer(enc, ggml_metal_get_buffer_id(op), 2);
+                ggml_metal_encoder_dispatch_threadgroups(enc, ne01, 1, 1, nth, 1, 1);
+                return 1;
+            }
+        }
         auto sort = ggml_metal_library_get_pipeline(lib, name);
         if (!sort.pipeline) sort = ggml_metal_library_compile_pipeline(lib, name, name, nullptr);
         if (sort.pipeline && ggml_metal_pipeline_max_theads_per_threadgroup(sort) >= nth) {

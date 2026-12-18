@@ -47,6 +47,9 @@ static bool test_qwen4(ggml_backend_t backend, int width) {
     auto * top = ggml_top_k(ctx, expanded, 2051);
     top->op_params[GGML_MOE_PIPELINE_PARAM] = GGML_QWEN4_QSA4;
     compare(ggml_top_k(ctx, expanded, 2051), top, "top_k");
+    auto * selected = ggml_top_k(ctx, fast, 2051);
+    selected->op_params[GGML_MOE_PIPELINE_PARAM] = GGML_QWEN4_QSA4;
+    compare(top, selected, "top_k_set");
 
     auto * x = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, 8192, nt);
     auto * gate = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, 8192, nt);
@@ -118,7 +121,9 @@ static bool test_qwen4(ggml_backend_t backend, int width) {
         return ggml_flash_attn_ext(ctx, query, ggml_permute(ctx, a, 0, 2, 1, 3),
                 ggml_permute(ctx, c, 0, 2, 1, 3), mask, 1.0f/16, 0, 0);
     };
-    compare(attn(key, value), attn(ggml_cast(ctx, key, GGML_TYPE_F16), ggml_cast(ctx, value, GGML_TYPE_F16)), "attention");
+    auto * tiled_attn = attn(ggml_cast(ctx, key, GGML_TYPE_F16), ggml_cast(ctx, value, GGML_TYPE_F16));
+    tiled_attn->op_params[GGML_MOE_PIPELINE_PARAM] = GGML_QWEN4_TILES;
+    compare(attn(key, value), tiled_attn, "attention");
 
     // Check both the single-token result and the in-place state update.
     constexpr int D = 128*128*32;
@@ -199,7 +204,12 @@ static bool test_qwen4(ggml_backend_t backend, int width) {
             if (t == b) f = std::abs(f);
             if (t == dots && (i/blocks)%3 == 0) f = std::round(f);
             if (t == bias) f = i%blocks == 0 ? 1e9f : 0;
-            if (t == mask) f = i%width > 2200 + (i/width)*4 || i%7 == 0 ? -INFINITY : 0;
+            if (t == mask) {
+                f = i%width > 2200 + (i/width)*4 || i%7 == 0 ? -INFINITY : 0;
+                if (width > 6144 && (i/width)%2 == 0) {
+                    f = (i/width) && (i*37)%width < 2192 ? 0 : -INFINITY;
+                }
+            }
             data[i] = f;
         }
         if (t == cells) {
@@ -231,6 +241,19 @@ static bool test_qwen4(ggml_backend_t backend, int width) {
     bool ok = true;
     for (const auto & t : tests) {
         if (ggml_nbytes(t.optimized) != ggml_nbytes(t.reference)) throw std::runtime_error("size mismatch");
+        if (t.optimized == selected) {
+            // TOP_K does not specify output order. Compare complete sets,
+            // including the exact cells selected from ties at the cutoff.
+            std::vector<int32_t> a(ggml_nelements(top)), b(a.size());
+            ggml_backend_tensor_get(top, a.data(), 0, ggml_nbytes(top));
+            ggml_backend_tensor_get(selected, b.data(), 0, ggml_nbytes(selected));
+            for (size_t i = 0; i < a.size(); i += top->ne[0]) {
+                std::sort(a.begin()+i, a.begin()+i+top->ne[0]);
+                std::sort(b.begin()+i, b.begin()+i+top->ne[0]);
+            }
+            if (a != b) throw std::runtime_error("QSA selection mismatch");
+            continue;
+        }
         std::vector<float> expected(ggml_nbytes(t.reference)/sizeof(float)), result(expected.size());
         ggml_backend_tensor_get(t.reference, expected.data(), 0, ggml_nbytes(t.reference));
         ggml_backend_tensor_get(t.optimized, result.data(), 0, ggml_nbytes(t.optimized));
@@ -316,7 +339,7 @@ int main() {
     auto backend = ggml_backend_init_by_name("MTL0", nullptr);
     if (!backend) throw std::runtime_error("Metal is required");
     bool ok = true;
-    for (int width : {3072, 4352}) ok &= test_qwen4(backend, width);
+    for (int width : {3072, 4352, 6144, 12544, 65536, 67584, 78848}) ok &= test_qwen4(backend, width);
     for (auto type : {GGML_TYPE_Q4_K, GGML_TYPE_Q5_K, GGML_TYPE_Q6_K, GGML_TYPE_IQ4_XS, GGML_TYPE_Q8_0}) {
         ok &= test_projection(backend, type, 4096, 2048);
     }

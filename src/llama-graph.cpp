@@ -2319,6 +2319,10 @@ ggml_tensor * llm_graph_context::build_attn_mha(
 
         cur = ggml_flash_attn_ext(ctx0, q, k, v, kq_mask, kq_scale, hparams.f_max_alibi_bias,
                                   hparams.attn_soft_cap ? hparams.f_attn_logit_softcapping : 0.0f);
+        if (arch == LLM_ARCH_QWEN4EXP && moe_slots && hparams.n_embd == 2048 &&
+                hparams.n_expert == 256 && hparams.n_expert_used == 8 && q->ne[1] >= 256 && !moe_decode_phase) {
+            cur->op_params[GGML_MOE_PIPELINE_PARAM] = GGML_QWEN4_TILES;
+        }
         cb(cur, LLAMA_TENSOR_NAME_FATTN, il);
 
         ggml_flash_attn_ext_add_sinks(cur, sinks);
