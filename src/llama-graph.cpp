@@ -1105,6 +1105,10 @@ ggml_tensor * llm_graph_context::build_lora_mm(
           ggml_tensor * cur,
           ggml_tensor * w_s) const {
     ggml_tensor * res = ggml_mul_mat(ctx0, w, cur);
+    if (arch == LLM_ARCH_QWEN4EXP && moe_slots && hparams.n_embd == 2048 &&
+            hparams.n_expert == 256 && hparams.n_expert_used == 8 && cur->ne[1] >= 1024 && !moe_decode_phase) {
+        res->op_params[GGML_MOE_PIPELINE_PARAM] = GGML_QWEN4_TILES;
+    }
 
     for (const auto & lora : *loras) {
         llama_adapter_lora_weight * lw = lora.first->get_weight(w);

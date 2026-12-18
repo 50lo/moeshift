@@ -42,6 +42,16 @@ so Metal can use a layer directly while the next one loads. With the
 ordinary layout, Qwen4-35B-A3B copies disjoint experts from the staged
 layer into their slots concurrently.
 
+### Qwen4-35B-A3B on Apple Silicon
+
+On M4 Pro, large packed prefill batches (1,024 to 4,096 tokens) can split
+projections between Metal and the CPU's Scalable Matrix Extension (SME).
+Metal prepares half-precision operands using the same conversions as its
+matrix kernel. The CPU accumulates in FP32, in the same order, and writes
+disjoint output columns or complete 32-token tiles of busy experts. The
+backend checks the device, vector width, storage and tensor layouts before
+splitting the work. Other devices use Metal for the projections.
+
 The tiled Metal Flash Attention kernel looks up Inkling's relative bias from
 the projected table as it consumes each causal or sliding-window mask tile.
 The [Inkling preset](../../configs/inkling-2-mini.json) uses a 3,072-token batch

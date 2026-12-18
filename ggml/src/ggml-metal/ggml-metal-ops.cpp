@@ -50,7 +50,7 @@ struct ggml_metal_op {
         this->debug_fusion    = debug_fusion;
         this->gf              = gf;
 
-        idxs.reserve(gf->n_nodes);
+        idxs.reserve(std::max(0, idx_end - idx_start));
 
         // filter empty nodes
         // TODO: this can be removed when the allocator starts filtering them earlier
@@ -86,6 +86,23 @@ struct ggml_metal_op {
         }
 
         return ggml_can_fuse_ext(gf, idxs.data() + i0, ops, n_ops);
+    }
+
+    bool can_fuse_hc(int i) const {
+        if (!use_fusion || i+1 >= n_nodes()) return false;
+        const auto * mm = node(i);
+        if (mm->flags & GGML_TENSOR_FLAG_OUTPUT) return false;
+        const auto * out = node(i+1);
+        return out->op == GGML_OP_CUSTOM && out->op_params[GGML_MOE_PIPELINE_PARAM] == GGML_QWEN4_MIX4 &&
+            out->src[1] == mm && out->src[2] == mm->src[1] && (out->flags & GGML_TENSOR_FLAG_COMPUTE) &&
+            ggml_node_has_n_uses(gf, idxs[i], 1) && ggml_is_matrix(mm) && mm->ne[0] == 8192 &&
+            mm->src[0]->type == GGML_TYPE_Q8_0 && mm->src[0]->ne[0] == 256 &&
+            mm->src[1]->type == GGML_TYPE_F32 && ggml_is_matrix(out) && out->ne[0] == 2048 &&
+            ggml_is_contiguous(mm->src[0]) && ggml_is_contiguous(mm->src[1]) &&
+            out->src[0]->type == GGML_TYPE_F32 && out->type == GGML_TYPE_F32 &&
+            ggml_are_same_shape(mm, out->src[0]) && out->ne[1] == mm->ne[1] &&
+            ggml_is_contiguous(out->src[0]) && ggml_is_contiguous(out) &&
+            ggml_metal_device_get_props(dev)->device_id == GGML_METAL_DEVICE_M4_PRO;
     }
 
     int inkling_fusion_span(int idx) const {
@@ -489,11 +506,11 @@ static int ggml_metal_op_encode_impl(ggml_metal_op_t ctx, int idx) {
             } break;
         case GGML_OP_MUL_MAT:
             {
-                n_fuse = ggml_metal_op_mul_mat(ctx, idx);
+                n_fuse = ggml_metal_op_mul_mat(ctx, idx, 0);
             } break;
         case GGML_OP_MUL_MAT_ID:
             {
-                n_fuse = ggml_metal_op_mul_mat_id(ctx, idx);
+                n_fuse = ggml_metal_op_mul_mat_id(ctx, idx, 0);
             } break;
         case GGML_OP_GET_ROWS:
             {
@@ -2237,8 +2254,28 @@ int ggml_metal_op_pool_2d(ggml_metal_op_t ctx, int idx) {
     return 1;
 }
 
-int ggml_metal_op_mul_mat(ggml_metal_op_t ctx, int idx) {
+int ggml_metal_op_mul_mat(ggml_metal_op_t ctx, int idx, int skip) {
     ggml_tensor * op = ctx->node(idx);
+    if (!skip && (op->ne[1] >= 128 || (ctx->qwen4 && op->ne[1] == 1)) && ctx->can_fuse_hc(idx)) {
+        auto * dst = ctx->node(idx+1);
+        int rows = op->ne[1];
+        const char * name = rows == 1 ? "kernel_qwen4_hc_mv" : "kernel_qwen4_hc_mm";
+        auto pipeline = ggml_metal_library_get_pipeline(ctx->lib, name);
+        if (!pipeline.pipeline) pipeline = ggml_metal_library_compile_pipeline(ctx->lib, name, name, nullptr);
+        if (!ggml_metal_op_concurrency_check(ctx, dst)) ggml_metal_op_concurrency_reset(ctx);
+        ggml_metal_encoder_set_pipeline(ctx->enc, pipeline);
+        ggml_metal_encoder_set_buffer(ctx->enc, ggml_metal_get_buffer_id(op->src[0]), 0);
+        ggml_metal_encoder_set_buffer(ctx->enc, ggml_metal_get_buffer_id(op->src[1]), 1);
+        ggml_metal_encoder_set_buffer(ctx->enc, ggml_metal_get_buffer_id(dst->src[0]), 2);
+        ggml_metal_encoder_set_buffer(ctx->enc, ggml_metal_get_buffer_id(dst), 3);
+        if (rows == 1) {
+            ggml_metal_encoder_dispatch_threadgroups(ctx->enc, 512, 1, 1, 128, 1, 1);
+        } else {
+            ggml_metal_encoder_set_bytes(ctx->enc, &rows, sizeof(rows), 4);
+            ggml_metal_encoder_dispatch_threadgroups(ctx->enc, 128, (rows+31)/32, 1, 128, 1, 1);
+        }
+        return 2;
+    }
     // Batch the verification positions on the third axis. This retains
     // the single-position pipeline, row strides and SIMD reduction order,
     // including projections with several input columns per token.
@@ -2433,7 +2470,7 @@ int ggml_metal_op_mul_mat(ggml_metal_op_t ctx, int idx) {
         const int nr1 = pipeline.nr1;
         const int nsg = pipeline.nsg;
 
-        ggml_metal_encoder_dispatch_threadgroups(enc, ((ne11 + nr1 - 1) / nr1), ((ne01 + nr0 - 1) / nr0), ne12 * ne13, 32, nsg, 1);
+        ggml_metal_encoder_dispatch_threadgroups(enc, ((ne11 + nr1 - 1) / nr1), ((ne01 - skip + nr0 - 1) / nr0), ne12 * ne13, 32, nsg, 1);
     } else {
         auto pipeline = ggml_metal_library_get_pipeline_mul_mv(lib, op, ctx->qwen4);
 
@@ -2503,7 +2540,7 @@ size_t ggml_metal_op_mul_mat_id_extra_ids(const ggml_tensor * op) {
     return ggml_type_size(GGML_TYPE_I32)*ne02*ne21;
 }
 
-int ggml_metal_op_mul_mat_id(ggml_metal_op_t ctx, int idx) {
+int ggml_metal_op_mul_mat_id(ggml_metal_op_t ctx, int idx, int mapped) {
     ggml_tensor * op = ctx->node(idx);
 
     ggml_metal_library_t lib = ctx->lib;
@@ -2556,7 +2593,7 @@ int ggml_metal_op_mul_mat_id(ggml_metal_op_t ctx, int idx) {
 
         // Each non-empty tile owns 32 token indices plus a header. Even with
         // one partial tile per expert this fits the existing dense ID scratch.
-        const int n_tiles = (ne21*8 + 31)/32 + 256;
+        const int n_tiles = mapped ? mapped : (ne21*8 + 31)/32 + 256;
         const bool compact = op->op_params[GGML_MOE_PIPELINE_PARAM] == GGML_QWEN4_TILES &&
                 ne02 == 256 && ne20 == 8 && ne21 >= 64 && ne21 <= 32768 && ggml_is_contiguous(op->src[2]);
         // extra buffers for intermediate id mapping
@@ -2566,7 +2603,7 @@ int ggml_metal_op_mul_mat_id(ggml_metal_op_t ctx, int idx) {
         ggml_metal_buffer_id bid_ids = bid_tpe;
         bid_ids.offs += ggml_metal_op_mul_mat_id_extra_tpe(op);
 
-        {
+        if (!mapped) {
             ggml_metal_kargs_mul_mm_id_map0 args = {
                 ne02,
                 ne10,
@@ -2641,8 +2678,8 @@ int ggml_metal_op_mul_mat_id(ggml_metal_op_t ctx, int idx) {
 
             ggml_metal_encoder_set_threadgroup_memory_size(enc, smem, 0);
 
-            ggml_metal_encoder_dispatch_threadgroups(enc, compact ? n_tiles : (ne21 + 31)/32,
-                    (ne01 + 63)/64, compact ? 1 : ne02, 128, 1, 1);
+            ggml_metal_encoder_dispatch_threadgroups(enc, compact ? (ne01 + 63)/64 : (ne21 + 31)/32,
+                    compact ? n_tiles : (ne01 + 63)/64, compact ? 1 : ne02, 128, 1, 1);
         }
     } else {
         auto pipeline = ggml_metal_library_get_pipeline_mul_mv_id(lib, op);
