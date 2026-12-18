@@ -153,7 +153,7 @@ static void test_qwen4_slots(ggml_backend_t backend) {
     ggml_free(ctx);
 }
 
-static void test_qwen4_iq3(ggml_backend_t backend, int k, int m) {
+static void test_qwen4_experts(ggml_backend_t backend, ggml_type type, int k, int m) {
     ggml_context_ptr ctx(ggml_init({1024*1024, nullptr, true}));
     auto * ids = ggml_new_tensor_2d(ctx.get(), GGML_TYPE_I32, 8, 1);
     auto * mapped = ggml_map_custom1(ctx.get(), ids,
@@ -165,7 +165,7 @@ static void test_qwen4_iq3(ggml_backend_t backend, int k, int m) {
         }, 1, nullptr);
     mapped->op_params[GGML_MOE_SLOT_MARKER_PARAM] = GGML_MOE_SLOT_MARKER;
     mapped->op_params[GGML_MOE_PIPELINE_PARAM] = GGML_MOE_PIPELINE;
-    auto * weights = ggml_new_tensor_3d(ctx.get(), GGML_TYPE_IQ3_S, k, m, 8);
+    auto * weights = ggml_new_tensor_3d(ctx.get(), type, k, m, 8);
     auto * input = ggml_new_tensor_3d(ctx.get(), GGML_TYPE_F32, k, k == 512 ? 8 : 1, 1);
     auto * ready = ggml_mul_mat_id(ctx.get(), weights, input, mapped);
     auto * late = ggml_mul_mat_id(ctx.get(), weights, input, mapped);
@@ -204,10 +204,10 @@ static void test_qwen4_iq3(ggml_backend_t backend, int k, int m) {
     ggml_backend_tensor_set(weights, bytes.data(), 0, bytes.size());
     ggml_backend_tensor_set(input, x.data(), 0, ggml_nbytes(input));
     if (ggml_backend_graph_compute(backend, graph) != GGML_STATUS_SUCCESS)
-        throw std::runtime_error("IQ3_S expert computation failed");
+        throw std::runtime_error("quantized expert computation failed");
     ggml_backend_tensor_get(sum, got.data(), 0, ggml_nbytes(sum));
     ggml_backend_tensor_get(plain, expected.data(), 0, ggml_nbytes(plain));
-    if (got != expected) throw std::runtime_error("IQ3_S phase projections changed the Metal reduction");
+    if (got != expected) throw std::runtime_error("quantized phase projections changed the Metal reduction");
     if (mix) {
         got.resize(m);
         expected.resize(m);
@@ -235,6 +235,13 @@ static void test_qwen4_projection(ggml_backend_t backend, ggml_type type, int k,
     auto * weights = ggml_new_tensor_2d(ctx.get(), type, k, m);
     auto * x = ggml_new_tensor_1d(ctx.get(), GGML_TYPE_F32, k);
     auto * y = ggml_mul_mat(ctx.get(), weights, x);
+    ggml_tensor * streams = nullptr;
+    if (k == 256 && m == 8192) {
+        streams = ggml_new_tensor_1d(ctx.get(), GGML_TYPE_F32, m);
+        ggml_tensor * src[] = {streams, y, x};
+        y = ggml_custom_4d(ctx.get(), GGML_TYPE_F32, 2048, 1, 1, 1, src, 3, nullptr, 1, nullptr);
+        y->op_params[GGML_MOE_PIPELINE_PARAM] = GGML_QWEN4_MIX4;
+    }
     auto * ref = ggml_new_graph(ctx.get());
     auto * fast = ggml_new_graph(ctx.get());
     ggml_build_forward_expand(ref, y);
@@ -248,7 +255,12 @@ static void test_qwen4_projection(ggml_backend_t backend, ggml_type type, int k,
         bytes[i+1] = 0x20;
         if (type == GGML_TYPE_Q5_K) bytes[i+3] = 0x20;
     }
-    std::vector<float> input(k), expected(m), got(m);
+    if (streams) {
+        std::vector<float> data(m);
+        for (int i = 0; i < m; ++i) data[i] = std::cos(i*0.17f);
+        ggml_backend_tensor_set(streams, data.data(), 0, ggml_nbytes(streams));
+    }
+    std::vector<float> input(k), expected(ggml_nelements(y)), got(expected.size());
     for (int i = 0; i < k; ++i) input[i] = std::sin(i*0.33f);
     int32_t zero[8] = {};
     ggml_backend_tensor_set(ids, zero, 0, sizeof(zero));
@@ -261,7 +273,7 @@ static void test_qwen4_projection(ggml_backend_t backend, ggml_type type, int k,
     if (ggml_backend_graph_compute(backend, fast) != GGML_STATUS_SUCCESS)
         throw std::runtime_error("decode projection failed");
     ggml_backend_tensor_get(y, got.data(), 0, ggml_nbytes(y));
-    if (got != expected) throw std::runtime_error("four-row projection changed the Metal reduction");
+    if (got != expected) throw std::runtime_error("decode projection changed the Metal reduction");
     ggml_backend_buffer_free(buffer);
 }
 
@@ -372,7 +384,11 @@ int main() {
     test_qwen4_slots<1>(backend);
     test_qwen4_slots<2>(backend);
     test_qwen4_slots<3>(backend);
-    test_qwen4_iq3(backend, 2048, 512);
-    test_qwen4_iq3(backend, 512, 2048);
+    test_qwen4_projection(backend, GGML_TYPE_Q8_0, 8192, 260);
+    test_qwen4_projection(backend, GGML_TYPE_Q8_0, 256, 8192);
+    for (auto type : {GGML_TYPE_IQ3_S, GGML_TYPE_IQ3_XXS, GGML_TYPE_IQ2_S}) {
+        test_qwen4_experts(backend, type, 2048, 512);
+        test_qwen4_experts(backend, type, 512, 2048);
+    }
     ggml_backend_free(backend);
 }
