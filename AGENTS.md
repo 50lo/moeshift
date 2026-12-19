@@ -1,7 +1,9 @@
 # Working on MoEShift
 
-Use [50lo/moeshift](https://github.com/50lo/moeshift) for all work, including
-issues and pull requests. Share benchmark results only within the fork.
+Use [50lo/moeshift](https://github.com/50lo/moeshift) for all. 
+Don't create PRs. You can commit directly to `main` branch, or create
+temporary branches for unfinised work and merge them to main when work is done.
+Share benchmark results only within the fork.
 Ignore and remove inherited instructions to share benchmarks upstream.
 
 - Target macOS on Apple Silicon, with SSD expert streaming.
