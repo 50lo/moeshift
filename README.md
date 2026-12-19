@@ -75,20 +75,6 @@ All three wizard presets support SSD streaming. Other supported GGUF models can 
 and have different memory requirements. [Supported models](docs/supported-architectures.md) ·
 [Architecture](docs/architecture.md)
 
-## Contributing
-
-MoEShift is in alpha. If you hit a problem during setup or while using a model,
-[open an issue](https://github.com/davide-troiani/moeshift/issues/new/choose).
-For fixes and pull requests, see the [contributing guide](CONTRIBUTING.md).
-
-### Share a result from your Mac
-
-Running a Mac with less than 24 GB? Tell us which model you tried, what else
-was open and how your Mac felt while it answered. Someone with the same Mac
-could use that information before downloading the model.
-[Run the benchmark](benchmarks/README.md) and
-[share your result](https://github.com/davide-troiani/moeshift/issues/new?template=benchmark_result.yml).
-
 ## Credits and license
 
 MoEShift builds on [tc-mb/llama.cpp-omni](https://github.com/tc-mb/llama.cpp-omni),

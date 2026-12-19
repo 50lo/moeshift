@@ -1,10 +1,11 @@
-# Community benchmarks
+# Benchmarks
 
-Run the same LLM requests on your Mac and share the results through the
-[Benchmark result issue form](https://github.com/davide-troiani/moeshift/issues/new?template=benchmark_result.yml).
+Run the same LLM requests on your Mac but never share the results with the 
+original form because this is a fork with our own modifications and we 
+must avoid polluting benchmarks of the original project.
+
 Keep your normal working conditions: other apps, battery operation, Low Power
-Mode and different Mac models are all useful contexts. Describe them manually
-in the issue. The runner collects no system or personal information.
+Mode and different Mac models are all useful contexts. D
 
 For the [Qwen4 measurements](../README.md#tests-and-benchmarks), see the
 [GSQ-RCO IQ3_XXS setup](../configs/README.md#qwen4-gsq-rco-iq3_xxs).
@@ -16,7 +17,7 @@ working model configuration. Download or clone this repository and open Terminal
 in its root folder. Set the `model` field in both `short.json` and `long.json` to your configured
 model ID. Compare runs with the same model, quantization and reply length.
 Allow room for the long prompt and 512 output tokens. We recommend setting
-`args.ctx-size` to at least `8192`.
+`args.ctx-size` to at least `8192` for benchmark.
 
 Stop any running MoEShift instance and disconnect other inference clients, then:
 
@@ -45,8 +46,7 @@ request. Failures or Ctrl-C stop the owned processes without creating a report.
 
 Results are saved to `benchmarks/benchmark-results.json`. Existing reports are
 never overwritten; use `--output benchmarks/benchmark-results-2.json` for another
-session. No upload occurs automatically. Review the JSON, then attach it to an
-issue. Generated reports in this folder are ignored by Git.
+session. 
 
 ## Qwen4 long-context check
 

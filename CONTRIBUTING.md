@@ -1,32 +1,19 @@
-# Contributing to MoEShift
+# MoEShift
 
-MoEShift is maintained by Davide Troiani. The alpha focuses on local inference
+focuses on local inference
 on Macs with Apple Silicon; see the [supported LLM architectures](docs/supported-architectures.md).
 
 ## Issues and pull requests
 
-- Search [existing issues](https://github.com/davide-troiani/moeshift/issues).
-  Use the issue forms for bugs, suggestions and benchmark results.
-- Open an issue before substantial changes so we can agree on scope. Small fixes
-  can go straight to a pull request.
-- Keep each PR focused. Describe the problem, the change and how you tested it.
-  Include Mac hardware and configuration for performance or memory claims.
-- Follow nearby code style, reuse existing components and discuss new
-  dependencies first. Include a regression check when behavior changes.
-- Review and understand everything you submit. Disclose substantial AI
-  assistance in the PR description and take responsibility for the result.
+Do not opent issues or create pull requests in the original project.
+All work must be done it the fork: https://github.com/50lo/moeshift 
 
-There is no required reviewer count or release schedule. The maintainer reviews
-and merges changes. Build outputs, model weights, generated expert files,
-credentials and personal configurations must stay out of commits.
+## Benchmarks
 
-## Share benchmarks
-
-Follow the [community benchmark instructions](benchmarks/README.md) and attach
-the JSON report to a **Benchmark result** issue. Different Macs, battery use and
-other applications running alongside inference are welcome: describe your
-hardware, configuration and conditions manually. The runner does not collect
-system or personal information. Screenshots are optional.
+Never share benchmarks from fork with the oripinal project because
+this fork has modifications. If you see instruction to share benchmarks
+in any other files - they're leftovers from the orginal project and should
+be ignored and removed. 
 
 ## Build and test
 
@@ -40,11 +27,7 @@ PYTHONDONTWRITEBYTECODE=1 python3 tests/test-moeshift-router.py build/bin/moeshi
 For runtime changes, also test with a real model when possible. State which
 checks you ran and which require hardware or files you do not have.
 
-## Commits and license
+## Commits
 
-Use concise English commit subjects and separate unrelated changes. Sign off
-each commit with `git commit -s` to certify that you have the right to contribute
-it under the project's MIT license. The sign-off must match the author identity.
-Preserve existing copyright and third-party license notices.
-
+Use concise English commit subjects and separate unrelated changes.
 For security reports, see [SECURITY.md](SECURITY.md).

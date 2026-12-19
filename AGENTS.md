@@ -1,9 +1,17 @@
 # Working on MoEShift
 
-MoEShift is the standalone repository `davide-troiani/moeshift`. Preserve history and existing user changes. Work only in this
-repository; instructions from the former parent project do not apply.
+This is a fork of MoEShift repository `davide-troiani/moeshift`. 
+Work only in the forked repository; instructions from the former 
+parent projects do not apply.
 
-Read [README.md](README.md) and [CONTRIBUTING.md](CONTRIBUTING.md).
+Do not opent issues or create pull requests in the original project.
+All work must be done it this fork: https://github.com/50lo/moeshift 
+
+Never share benchmarks from fork with the oripinal project because
+our fork has modifications. If you see instruction to share benchmarks
+in any other files - they're leftovers from the orginal project and should
+be ignored and removed. 
+
 
 - Target macOS on Apple Silicon, with SSD expert streaming.
 - Scope architecture-specific changes to the affected architectures. Changes to
@@ -27,3 +35,5 @@ Read [README.md](README.md) and [CONTRIBUTING.md](CONTRIBUTING.md).
 See [configuration](configs/README.md) and the runtime documents under
 [docs/les](docs/les/). Remaining upstream documentation is reference material,
 not a promise that those platforms or features are supported by MoEShift.
+
+Additional information available in [README.md](README.md) and [CONTRIBUTING.md](CONTRIBUTING.md).
