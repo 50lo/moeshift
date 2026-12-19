@@ -90,6 +90,7 @@ struct ggml_metal_op {
 
     bool can_fuse_hc(int i) const {
         if (!use_fusion || i+1 >= n_nodes()) return false;
+        const auto device = ggml_metal_device_get_props(dev)->device_id;
         const auto * mm = node(i);
         if (mm->flags & GGML_TENSOR_FLAG_OUTPUT) return false;
         const auto * out = node(i+1);
@@ -102,7 +103,7 @@ struct ggml_metal_op {
             out->src[0]->type == GGML_TYPE_F32 && out->type == GGML_TYPE_F32 &&
             ggml_are_same_shape(mm, out->src[0]) && out->ne[1] == mm->ne[1] &&
             ggml_is_contiguous(out->src[0]) && ggml_is_contiguous(out) &&
-            ggml_metal_device_get_props(dev)->device_id == GGML_METAL_DEVICE_M4_PRO;
+            (device == GGML_METAL_DEVICE_M4_PRO || device == GGML_METAL_DEVICE_M1_PRO);
     }
 
     int inkling_fusion_span(int idx) const {

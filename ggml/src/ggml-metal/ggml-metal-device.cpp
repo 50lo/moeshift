@@ -1180,10 +1180,11 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv_id(ggml_m
             }
     };
 
+    const auto device = ggml_metal_device_get_props(ggml_metal_library_get_device(lib))->device_id;
     if ((tsrc0 == GGML_TYPE_IQ3_S || tsrc0 == GGML_TYPE_IQ2_S || tsrc0 == GGML_TYPE_IQ3_XXS) &&
             op->op_params[GGML_MOE_PHASE_PARAM] && op->src[2]->ne[1] == 1 &&
             op->src[2]->op_params[GGML_MOE_PIPELINE_PARAM] == GGML_MOE_PIPELINE &&
-            ggml_metal_device_get_props(ggml_metal_library_get_device(lib))->device_id == GGML_METAL_DEVICE_M4_PRO &&
+            (device == GGML_METAL_DEVICE_M4_PRO || device == GGML_METAL_DEVICE_M1_PRO) &&
             ((op->src[0]->ne[0] == 2048 && op->src[0]->ne[1] == 512) ||
              (op->src[0]->ne[0] == 512 && op->src[0]->ne[1] == 2048))) {
         const bool halves = tsrc0 == GGML_TYPE_IQ3_S && op->src[0]->ne[0] == 512;
