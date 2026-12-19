@@ -701,7 +701,7 @@ public:
 
     void set_input(const llama_ubatch * ubatch) override {
         mctx->get_idx()->set_input_k_idxs(k_idxs, ubatch);
-        if (cell_blk->buffer) mctx->set_input_qsa(cell_blk, blk_cells, blk_pos, bias, ubatch, ratio, blk_bias);
+        if (cell_blk->buffer) mctx->set_input_qsa(cell_blk, blk_cells, blk_pos, bias, ubatch, ratio, blk_bias, update_rows);
     }
 
     bool can_reuse(const llm_graph_params & params) override {
@@ -723,8 +723,11 @@ public:
         res &= k_idxs->ne[0]    == params.ubatch.n_tokens;
         res &= cell_blk->ne[0]  == n_kv;
         res &= cell_blk->ne[1]  == n_stream;
-        res &= blk_cells->ne[0] == (int64_t) ratio*n_blocks;
-        res &= blk_pos->ne[0]   == 4*n_blocks*n_stream;
+        const int64_t n_update = blk_bias && ratio == 4 ? mctx->qsa_update_count() : 0;
+        const int64_t n_pool = n_update ? n_update : n_blocks;
+        res &= (update_rows ? update_rows->ne[0] : 0) == n_update;
+        res &= blk_cells->ne[0] == ratio*n_pool;
+        res &= blk_pos->ne[0]   == 4*n_pool*n_stream;
         res &= bias->ne[0]      == (blk_bias ? n_blocks : n_kv);
         res &= bias->ne[1]      == params.ubatch.n_tokens/n_stream;
 
@@ -733,9 +736,10 @@ public:
 
     // per stream: a cell index names a different token in each stream
     ggml_tensor * k_idxs    = nullptr;   // I32 [n_tokens]
+    ggml_tensor * update_rows = nullptr; // I64 [n_update], destination block indices
     ggml_tensor * cell_blk  = nullptr;   // I32 [n_kv, n_stream]
-    ggml_tensor * blk_cells = nullptr;   // I32 [ratio*n_blocks, n_stream]
-    ggml_tensor * blk_pos   = nullptr;   // I32 [4*n_blocks*n_stream]
+    ggml_tensor * blk_cells = nullptr;   // I32 [ratio*n_pool, n_stream]
+    ggml_tensor * blk_pos   = nullptr;   // I32 [4*n_pool*n_stream]
     ggml_tensor * bias      = nullptr;   // F32 [n_blocks or n_kv, n_tokens/n_stream, n_stream]
 
     const llama_memory_hybrid_idx_context * mctx;
@@ -776,6 +780,9 @@ ggml_tensor * llama_model_qwen4exp::graph::build_qsa_top_k(
         kq_mask->ne[0] == n_kv && kq_mask->ne[1] == n_tps && kq_mask->ne[3] == n_stream &&
         cparams.causal_attn && !hparams.use_alibi;
 
+    const int64_t n_update = blk_bias && r == 4 ? mctx_hyb->qsa_update_count() : 0;
+    const int64_t n_pool = n_update ? n_update : n_blocks;
+
     // nothing above depends on the layer, so the layers sharing a ratio share one input set
     llm_graph_input_qsa * inp = nullptr;
 
@@ -787,10 +794,14 @@ ggml_tensor * llama_model_qwen4exp::graph::build_qsa_top_k(
 
         qsa->k_idxs    = mctx_idx->build_input_k_idxs(ctx0, ubatch);
         qsa->cell_blk  = ggml_new_tensor_2d(ctx0, GGML_TYPE_I32, n_kv, n_stream);
-        qsa->blk_cells = ggml_new_tensor_2d(ctx0, GGML_TYPE_I32, r*n_blocks, n_stream);
-        qsa->blk_pos   = ggml_new_tensor_1d(ctx0, GGML_TYPE_I32, 4*n_blocks*n_stream);
+        qsa->blk_cells = ggml_new_tensor_2d(ctx0, GGML_TYPE_I32, r*n_pool, n_stream);
+        qsa->blk_pos   = ggml_new_tensor_1d(ctx0, GGML_TYPE_I32, 4*n_pool*n_stream);
         qsa->bias      = ggml_new_tensor_3d(ctx0, GGML_TYPE_F32, blk_bias ? n_blocks : n_kv, n_tps, n_stream);
 
+        if (n_update) {
+            qsa->update_rows = ggml_new_tensor_1d(ctx0, GGML_TYPE_I64, n_update);
+            ggml_set_input(qsa->update_rows);
+        }
         ggml_set_input(qsa->cell_blk);
         ggml_set_input(qsa->blk_cells);
         ggml_set_input(qsa->blk_pos);
@@ -817,7 +828,7 @@ ggml_tensor * llama_model_qwen4exp::graph::build_qsa_top_k(
     if (use_35b() && n_stream == 1 && idx_dim == 128 && r == 4 &&
             k_all->type == GGML_TYPE_Q8_0 && ggml_is_contiguous(k_all)) {
         ggml_tensor * inputs[] = { k_all, inp->blk_cells };
-        pooled = ggml_custom_4d(ctx0, GGML_TYPE_F32, idx_dim, n_blocks, 1, 1, inputs, 2,
+        pooled = ggml_custom_4d(ctx0, GGML_TYPE_F32, idx_dim, n_pool, 1, 1, inputs, 2,
                 [](ggml_tensor * dst, int, int, void *) {
                     const ggml_tensor * k = dst->src[0];
                     const int32_t * cells = (const int32_t *) dst->src[1]->data;
@@ -835,12 +846,12 @@ ggml_tensor * llama_model_qwen4exp::graph::build_qsa_top_k(
         pooled->op_params[GGML_MOE_PIPELINE_PARAM] = GGML_QWEN4_POOL4;
     } else {
         ggml_tensor * members = ggml_get_rows(ctx0, k_all, inp->blk_cells);
-        members = ggml_reshape_4d(ctx0, members, idx_dim, r, n_blocks, n_stream);
+        members = ggml_reshape_4d(ctx0, members, idx_dim, r, n_pool, n_stream);
 
         // mean over the block members; r is small, so summing slices beats a transpose plus sum_rows
         for (int64_t i = 0; i < r; ++i) {
             ggml_tensor * slice = ggml_cont(ctx0,
-                    ggml_view_3d(ctx0, members, idx_dim, n_blocks, n_stream,
+                    ggml_view_3d(ctx0, members, idx_dim, n_pool, n_stream,
                             members->nb[2], members->nb[3], i*members->nb[1]));
             pooled = pooled ? ggml_add(ctx0, pooled, slice) : slice;
         }
@@ -849,12 +860,17 @@ ggml_tensor * llama_model_qwen4exp::graph::build_qsa_top_k(
     cb(pooled, "indexer_k_pooled", il);
 
     // rope wants [n_dims, n_head, n_tokens]: lay every stream's blocks flat, split after.
-    pooled = ggml_reshape_3d(ctx0, pooled, idx_dim, 1, n_blocks*n_stream);
+    pooled = ggml_reshape_3d(ctx0, pooled, idx_dim, 1, n_pool*n_stream);
     pooled = build_norm(pooled, model.layers[il].index_k_norm, nullptr, LLM_NORM_RMS, il);
     pooled = ggml_rope_multi(ctx0, pooled, inp->blk_pos, nullptr,
             n_rot, sections, rope_type, n_ctx_orig, freq_base, freq_scale,
             ext_factor, attn_factor, beta_fast, beta_slow);
-    pooled = ggml_reshape_3d(ctx0, pooled, idx_dim, n_blocks, n_stream);
+    pooled = ggml_reshape_3d(ctx0, pooled, idx_dim, n_pool, n_stream);
+    if (n_update) {
+        auto * keys = mctx_hyb->qsa_keys(il);
+        auto * active = ggml_view_2d(ctx0, keys, idx_dim, n_blocks, keys->nb[1], 0);
+        pooled = ggml_set_rows(ctx0, active, pooled, inp->update_rows);
+    }
     cb(pooled, "indexer_k", il);
 
     ggml_tensor * q = build_lora_mm(model.layers[il].index_q_proj, cur);

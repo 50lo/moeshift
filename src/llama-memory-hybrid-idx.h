@@ -85,6 +85,25 @@ private:
     llama_hparams hparams_idx;
 
     const std::unique_ptr<llama_kv_cache> mem_idx;
+
+    // Derived QSA rows are local to this memory and never part of a checkpoint.
+    friend class llama_memory_hybrid_idx_context;
+    ggml_context_ptr pooled_ctx;
+    ggml_backend_buffer_ptr pooled_buf;
+    std::vector<ggml_tensor *> pooled_keys;
+    uint32_t pooled_tokens = 0;
+};
+
+// Range of four-token QSA blocks to refresh, including the open tail.
+// Empty for a layout that needs the general cell-to-position mapping.
+struct llama_qsa_update {
+    uint32_t first = 0;
+    uint32_t count = 0;
+
+    static llama_qsa_update prepare(const llama_kv_cells & cells, const llama_ubatch & batch, uint32_t cached);
+
+    void set_input(ggml_tensor * cell_blk, ggml_tensor * blk_cells, ggml_tensor * blk_pos,
+                   ggml_tensor * bias, ggml_tensor * rows, const llama_ubatch & batch) const;
 };
 
 class llama_memory_hybrid_idx_context : public llama_memory_hybrid_context {
@@ -129,8 +148,13 @@ public:
     // streams in the current slot info, the `ns` of get_k/get_v; 1 if unified
     uint32_t get_n_stream() const;
 
+    // For dense single-sequence appends only. Zero rows selects the general layout.
+    uint32_t qsa_update_count() const { return update.count; }
+    ggml_tensor * qsa_keys(int il) const { return mem->pooled_keys.at(il); }
+
     // block-compressed sparse attention (qwen4exp QSA) over the cells of the indexer cache.
-    // Blocks cut the position line, not the cell array, so no caller assumes a contiguous layout:
+    // In the general layout, blocks group positions independently of physical slots.
+    // With update_rows, blk_cells and blk_pos cover only the blocks being refreshed.
     //   cell_blk  I32 [n_kv, ns]           block each cell belongs to
     //   blk_cells I32 [ratio*n_blocks, ns] cells making up each block
     //   blk_pos   I32 [4*n_blocks*ns]      mrope position rows of each block's first token
@@ -139,10 +163,12 @@ public:
     // the caller then adds the attention mask, the only part of the bias that varies within a block
     void set_input_qsa(ggml_tensor * cell_blk, ggml_tensor * blk_cells, ggml_tensor * blk_pos,
                        ggml_tensor * bias, const llama_ubatch * ubatch, uint32_t ratio,
-                       bool blk_bias) const;
+                       bool blk_bias, ggml_tensor * update_rows) const;
 
 private:
-    const llama_memory_hybrid_idx * mem = nullptr;
+    llama_memory_hybrid_idx * mem = nullptr;
+
+    llama_qsa_update update;
 
     // streams per ubatch, read from the slot infos before ctx_idx takes them
     // declared first, so it is initialised while sinfos_idx is still intact

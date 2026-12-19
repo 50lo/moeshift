@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <cassert>
 #include <cmath>
+#include <cstring>
 #include <iterator>
 #include <stdexcept>
 
@@ -56,7 +57,43 @@ llama_memory_hybrid_idx::llama_memory_hybrid_idx(
             model, hparams_idx, type_k, type_v, v_trans, offload, unified,
             kv_size, n_seq_max, n_pad, n_swa, swa_type,
             filter_idx, nullptr, "idx_", /*key_only=*/true);
-    }()) {}
+    }()) {
+    const auto & hp = model.hparams;
+    if (!mem_idx || !offload || !model.moe_slot_bank_enabled() || hp.no_alloc || n_seq_max != 1 || n_rs_seq || hp.nextn_predict_layers ||
+            type_k != GGML_TYPE_Q8_0 || hp.indexer_head_size != 128 || hp.n_embd != 2048 ||
+            hp.n_expert != 256 || hp.n_expert_used != 8 || kv_size > 131072) {
+        return;
+    }
+
+    // Keep all layers sharing the graph input on the same device and update schedule.
+    ggml_backend_buffer_type_t buft = nullptr;
+    for (uint32_t il = 0; il < hp.n_layer; ++il) {
+        if (!filter_idx(il) || !hp.dsv4_compress_ratios[il]) continue;
+        auto * dev = model.dev_layer(il);
+        if (hp.dsv4_compress_ratios[il] != 4 ||
+                std::strcmp(ggml_backend_reg_name(ggml_backend_dev_backend_reg(dev)), "MTL") != 0 ||
+                (buft && buft != ggml_backend_dev_buffer_type(dev))) {
+            return;
+        }
+        buft = ggml_backend_dev_buffer_type(dev);
+    }
+    if (!buft) return;
+
+    pooled_ctx.reset(ggml_init({hp.n_layer*ggml_tensor_overhead(), nullptr, true}));
+    if (!pooled_ctx) throw std::runtime_error("failed to create QSA key context");
+    pooled_keys.resize(hp.n_layer);
+    for (uint32_t il = 0; il < hp.n_layer; ++il) {
+        if (!filter_idx(il) || !hp.dsv4_compress_ratios[il]) continue;
+        pooled_keys[il] = ggml_new_tensor_2d(pooled_ctx.get(), GGML_TYPE_F32, 128, (kv_size + 3)/4);
+        ggml_format_name(pooled_keys[il], "cache_qsa_k_l%u", il);
+    }
+    pooled_buf.reset(ggml_backend_alloc_ctx_tensors_from_buft(pooled_ctx.get(), buft));
+    if (pooled_buf) {
+        ggml_backend_buffer_clear(pooled_buf.get(), 0);
+    } else {
+        LLAMA_LOG_WARN("%s: QSA key allocation failed, recomputing blocks\n", __func__);
+    }
+}
 
 llama_memory_context_ptr llama_memory_hybrid_idx::init_batch(llama_batch_allocr & balloc, uint32_t n_ubatch, bool embd_all) {
     // note: repeats llama_memory_hybrid::init_batch, as the indexer needs the attention slot infos that the base context hides
@@ -135,6 +172,7 @@ llama_memory_context_ptr llama_memory_hybrid_idx::init_update(llama_context * lc
 }
 
 void llama_memory_hybrid_idx::clear(bool data) {
+    pooled_tokens = 0;
     llama_memory_hybrid::clear(data);
 
     if (mem_idx) {
@@ -148,6 +186,7 @@ bool llama_memory_hybrid_idx::seq_rm(llama_seq_id seq_id, llama_pos p0, llama_po
         return false;
     }
 
+    pooled_tokens = std::min(pooled_tokens, (uint32_t) std::max(p0, 0));
     if (mem_idx) {
         mem_idx->seq_rm(seq_id, p0, p1);
     }
@@ -156,6 +195,7 @@ bool llama_memory_hybrid_idx::seq_rm(llama_seq_id seq_id, llama_pos p0, llama_po
 }
 
 void llama_memory_hybrid_idx::seq_cp(llama_seq_id seq_id_src, llama_seq_id seq_id_dst, llama_pos p0, llama_pos p1) {
+    pooled_tokens = 0;
     llama_memory_hybrid::seq_cp(seq_id_src, seq_id_dst, p0, p1);
 
     if (mem_idx) {
@@ -164,6 +204,7 @@ void llama_memory_hybrid_idx::seq_cp(llama_seq_id seq_id_src, llama_seq_id seq_i
 }
 
 void llama_memory_hybrid_idx::seq_keep(llama_seq_id seq_id) {
+    pooled_tokens = 0;
     llama_memory_hybrid::seq_keep(seq_id);
 
     if (mem_idx) {
@@ -172,6 +213,7 @@ void llama_memory_hybrid_idx::seq_keep(llama_seq_id seq_id) {
 }
 
 void llama_memory_hybrid_idx::seq_add(llama_seq_id seq_id, llama_pos p0, llama_pos p1, llama_pos shift) {
+    pooled_tokens = 0;
     llama_memory_hybrid::seq_add(seq_id, p0, p1, shift);
 
     if (mem_idx) {
@@ -180,6 +222,7 @@ void llama_memory_hybrid_idx::seq_add(llama_seq_id seq_id, llama_pos p0, llama_p
 }
 
 void llama_memory_hybrid_idx::seq_div(llama_seq_id seq_id, llama_pos p0, llama_pos p1, int d) {
+    pooled_tokens = 0;
     llama_memory_hybrid::seq_div(seq_id, p0, p1, d);
 
     if (mem_idx) {
@@ -196,6 +239,9 @@ std::map<ggml_backend_buffer_type_t, size_t> llama_memory_hybrid_idx::memory_bre
         }
     }
 
+    if (pooled_buf) {
+        mb[ggml_backend_buffer_get_type(pooled_buf.get())] += ggml_backend_buffer_get_size(pooled_buf.get());
+    }
     return mb;
 }
 
@@ -213,6 +259,7 @@ void llama_memory_hybrid_idx::state_write(llama_io_write_i & io, llama_seq_id se
 }
 
 void llama_memory_hybrid_idx::state_read(llama_io_read_i & io, llama_seq_id seq_id, llama_state_seq_flags flags) {
+    pooled_tokens = 0;
     // note: repeats llama_memory_hybrid::state_read
     // the indexer needs the attention cache's cells, and a half-failed restore must leave all three caches alike
 
@@ -327,9 +374,59 @@ bool llama_memory_hybrid_idx_context::apply() {
 
     if (ctx_idx) {
         res = res & ctx_idx->apply();
+        if (res && mem->pooled_buf) {
+            const auto & batch = get_ubatch();
+            const auto & cells = mem->mem_idx->get_cells(batch.seq_id[0][0]);
+            update = llama_qsa_update::prepare(cells, batch, mem->pooled_tokens);
+            // Only a graph that actually writes derived keys may extend the prefix.
+            mem->pooled_tokens = 0;
+        }
     }
 
     return res;
+}
+
+llama_qsa_update llama_qsa_update::prepare(const llama_kv_cells & cells, const llama_ubatch & batch, uint32_t cached) {
+    const uint32_t end = cells.get_used();
+    // The prefix was checked on previous appends. After restore or remapping
+    // check it again and rebuild it from the raw keys. Fall back for holes,
+    // permuted slots and repeated image positions.
+    if (!batch.n_tokens || cells.used_max_p1() != end || end < batch.n_tokens || cached > end - batch.n_tokens) return {};
+    for (uint32_t i = 0; i < batch.n_tokens; ++i) {
+        if (batch.pos[i] != (llama_pos) (end - batch.n_tokens + i)) return {};
+    }
+    for (uint32_t j = cached; j < end; ++j) {
+        if (cells.pos_get(j) != (llama_pos) j) return {};
+    }
+
+    // Refresh the open block as well, including the step that completes it.
+    return {cached/4, (end + 3)/4 - cached/4};
+}
+
+void llama_qsa_update::set_input(ggml_tensor * cell_blk, ggml_tensor * blk_cells, ggml_tensor * blk_pos,
+                                 ggml_tensor * bias, ggml_tensor * rows, const llama_ubatch & batch) const {
+    GGML_ASSERT(count && rows->ne[0] == count && blk_cells->ne[0] == 4*count && blk_pos->ne[0] == 4*count);
+    const int32_t end = batch.pos[batch.n_tokens-1] + 1;
+    auto * ids = (int64_t *) rows->data;
+    auto * cells = (int32_t *) blk_cells->data;
+    auto * pos = (int32_t *) blk_pos->data;
+    for (uint32_t b = 0; b < count; ++b) {
+        ids[b] = first + b;
+        for (int i = 0; i < 4; ++i) {
+            const int32_t p = 4*ids[b] + i;
+            cells[4*b+i] = p < end ? p : 0;
+            pos[i*count+b] = 4*ids[b];
+        }
+    }
+    for (int64_t j = 0; j < cell_blk->ne[0]; ++j) {
+        ((int32_t *) cell_blk->data)[j] = j < end ? j/4 : 0;
+    }
+    for (uint32_t i = 0; i < batch.n_tokens; ++i) {
+        float * row = (float *) bias->data + i*bias->ne[0];
+        const int32_t tail = (batch.pos[i]+1)/4;
+        std::fill(row, row + tail, 0.0f);
+        std::fill(row + tail, row + bias->ne[0], 1e9f);
+    }
 }
 
 const llama_kv_cache_context * llama_memory_hybrid_idx_context::get_idx() const {
@@ -349,11 +446,19 @@ void llama_memory_hybrid_idx_context::set_input_qsa(
         ggml_tensor * bias,
         const llama_ubatch * ubatch,
         uint32_t ratio,
-        bool blk_bias) const {
+        bool blk_bias,
+        ggml_tensor * update_rows) const {
     GGML_ASSERT(ratio > 0);
     GGML_ASSERT(mem != nullptr && mem->get_mem_idx() != nullptr);
 
     GGML_ASSERT(ggml_backend_buffer_is_host(cell_blk->buffer));
+
+    if (update_rows) {
+        GGML_ASSERT(blk_bias && cell_blk->ne[1] == 1 && ratio == 4);
+        update.set_input(cell_blk, blk_cells, blk_pos, bias, update_rows, *ubatch);
+        mem->pooled_tokens = ubatch->pos[ubatch->n_tokens-1] + 1;
+        return;
+    }
 
     const int64_t n_kv     = cell_blk->ne[0];
     const int64_t n_ns     = cell_blk->ne[1];        // streams in this ubatch

@@ -15,7 +15,28 @@ static size_t bytes(const llama_kv_cache & cache) {
     return result;
 }
 
+static void test_update_range() {
+    llama_kv_cells cells;
+    cells.resize(16);
+    for (int i = 0; i < 11; ++i) cells.pos_set(i, i);
+    llama_pos pos[] = { 7, 8, 9, 10 };
+    llama_ubatch batch{};
+    batch.n_tokens = 4;
+    batch.pos = pos;
+    auto plan = [&](uint32_t cached) { return llama_qsa_update::prepare(cells, batch, cached); };
+    check(plan(7).first == 1 && plan(7).count == 2); // resume inside a block
+    check(plan(0).first == 0 && plan(0).count == 3); // restore without derived keys
+    check(plan(8).count == 0); // overlap with an untrimmed prefix
+    cells.rm(2);
+    check(plan(0).count == 0);
+    cells.rm(3);
+    cells.pos_set(2, 3);
+    cells.pos_set(3, 2);
+    check(plan(0).count == 0); // non-identity remap
+}
+
 int main() {
+    test_update_range();
     setenv("LLAMA_KV_GROW", "1", 1);
     std::unique_ptr<llama_model> model(llama_model_create(LLM_ARCH_QWEN4EXP, llama_model_default_params()));
     auto & hp = model->hparams;
