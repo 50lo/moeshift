@@ -375,13 +375,19 @@ static int ggml_metal_op_encode_impl(ggml_metal_op_t ctx, int idx) {
                 const int kind = node->op_params[GGML_MOE_PIPELINE_PARAM];
                 GGML_ASSERT(kind == GGML_QWEN4_CONV || kind == GGML_QWEN4_STEP || kind == GGML_QWEN4_INJECT4 ||
                             kind == GGML_QWEN4_POOL4 || kind == GGML_QWEN4_QSA4 ||
-                            kind == GGML_QWEN4_MIX4 || kind == GGML_QWEN4_MOE8);
+                            kind == GGML_QWEN4_MIX4 || kind == GGML_QWEN4_MOE8 ||
+                            kind == GGML_QWEN4_BLOCK_SCORE || kind == GGML_QWEN4_BLOCK_SELECT ||
+                            kind == GGML_QWEN4_SPARSE_MASK || kind == GGML_QWEN4_SPARSE_GQA);
                 const char * name = kind == GGML_QWEN4_CONV ? "kernel_qwen4_conv" :
                                     kind == GGML_QWEN4_STEP ? "kernel_qwen4_step" :
                                     kind == GGML_QWEN4_INJECT4 ? "kernel_qwen4_inject4" :
                                     kind == GGML_QWEN4_MOE8 ? (node->src[2] ? "kernel_qwen4_merge8" : "kernel_qwen4_moe8") :
                                     kind == GGML_QWEN4_MIX4 ? "kernel_qwen4_mix4" :
-                                    kind == GGML_QWEN4_QSA4 ? "kernel_qwen4_qsa4" : "kernel_qwen4_pool4";
+                                    kind == GGML_QWEN4_QSA4 ? "kernel_qwen4_qsa4" :
+                                    kind == GGML_QWEN4_BLOCK_SCORE ? "kernel_qwen4_block_score" :
+                                    kind == GGML_QWEN4_BLOCK_SELECT ? "kernel_qwen4_block_select" :
+                                    kind == GGML_QWEN4_SPARSE_MASK ? "kernel_qwen4_sparse_mask" :
+                                    kind == GGML_QWEN4_SPARSE_GQA ? "kernel_qwen4_sparse_gqa" : "kernel_qwen4_pool4";
                 auto pipeline = ggml_metal_library_get_pipeline(ctx->lib, name);
                 if (!pipeline.pipeline) pipeline = ggml_metal_library_compile_pipeline(ctx->lib, name, name, nullptr);
                 ggml_metal_encoder_set_pipeline(ctx->enc, pipeline);
@@ -418,6 +424,34 @@ static int ggml_metal_op_encode_impl(ggml_metal_op_t ctx, int idx) {
                     ggml_metal_encoder_set_buffer(ctx->enc, ggml_metal_get_buffer_id(node->src[3]), 4);
                     ggml_metal_encoder_set_bytes(ctx->enc, &width, sizeof(width), 5);
                     ggml_metal_encoder_dispatch_threadgroups(ctx->enc, (width + 255)/256, node->ne[1], 1, 256, 1, 1);
+                } else if (kind == GGML_QWEN4_BLOCK_SCORE) {
+                    uint32_t blocks = node->ne[0];
+                    ggml_metal_encoder_set_bytes(ctx->enc, &blocks, sizeof(blocks), 3);
+                    ggml_metal_encoder_dispatch_threadgroups(ctx->enc, (blocks + 255)/256, node->ne[1], 1, 256, 1, 1);
+                } else if (kind == GGML_QWEN4_BLOCK_SELECT) {
+                    uint32_t dims[] = { uint32_t(node->src[1]->ne[0]), uint32_t(node->ne[0]) };
+                    GGML_ASSERT(ggml_metal_pipeline_max_theads_per_threadgroup(pipeline) >= 1024);
+                    ggml_metal_encoder_set_buffer(ctx->enc, ggml_metal_get_buffer_id(node->src[2]), 3);
+                    ggml_metal_encoder_set_bytes(ctx->enc, dims, sizeof(dims), 4);
+                    ggml_metal_encoder_dispatch_threadgroups(ctx->enc, node->ne[1], 1, 1, 1024, 1, 1);
+                } else if (kind == GGML_QWEN4_SPARSE_MASK) {
+                    uint32_t dims[] = { uint32_t(node->ne[0]), uint32_t(node->src[0]->ne[0]) };
+                    ggml_metal_encoder_set_bytes(ctx->enc, dims, sizeof(dims), 3);
+                    ggml_metal_encoder_set_threadgroup_memory_size(ctx->enc, dims[0]*sizeof(uint32_t), 0);
+                    ggml_metal_encoder_dispatch_threadgroups(ctx->enc, node->ne[1], 1, 1, 256, 1, 1);
+                } else if (kind == GGML_QWEN4_SPARSE_GQA) {
+                    ggml_metal_kargs_flash_attn_ext args = {};
+                    args.nb01 = node->src[0]->nb[2]; // token stride
+                    args.nb02 = node->src[0]->nb[1]; // query head stride
+                    args.ne11 = node->src[1]->ne[2];
+                    args.nb12 = node->src[1]->nb[1];
+                    args.nb22 = node->src[2]->nb[1];
+                    args.nb31 = node->src[3]->nb[1];
+                    memcpy(&args.scale, node->op_params, sizeof(args.scale));
+                    ggml_metal_encoder_set_bytes(ctx->enc, &args, sizeof(args), 4);
+                    ggml_metal_encoder_set_buffer(ctx->enc, ggml_metal_get_buffer_id(node->src[2]), 3);
+                    ggml_metal_encoder_set_buffer(ctx->enc, ggml_metal_get_buffer_id(node->src[3]), 5);
+                    ggml_metal_encoder_dispatch_threadgroups(ctx->enc, node->ne[2], 2, 1, 32, 4, 1);
                 } else if (kind == GGML_QWEN4_MIX4 || kind == GGML_QWEN4_MOE8) {
                     if (kind == GGML_QWEN4_MOE8 && node->src[2]) {
                         ggml_metal_encoder_set_buffer(ctx->enc, ggml_metal_get_buffer_id(node->src[2]), 3);

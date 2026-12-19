@@ -873,6 +873,21 @@ ggml_tensor * llama_model_qwen4exp::graph::build_qsa_top_k(
     ggml_tensor * expanded;
     const bool fused = use_35b() && n_idx_h == 4 && r == 4 && n_kv % 4 == 0 &&
             n_stream == 1 && blk_bias && kq_mask->type == GGML_TYPE_F16 && ggml_is_contiguous(kq_mask);
+    // The reference returns indexer_top_k + compress_ratio - 1: whole blocks plus the tail.
+    const int64_t width = std::min<int64_t>(n_kv, (int64_t) hparams.indexer_top_k + r - 1);
+    if (fused && width == 2051 && n_kv >= 3072 && n_tps >= 256 && cparams.offload_kqv &&
+            std::strcmp(ggml_backend_reg_name(ggml_backend_dev_backend_reg(model.dev_layer(il))), "MTL") == 0) {
+        ggml_tensor * score_inputs[] = { score, inp->bias };
+        ggml_tensor * blocks = ggml_custom_4d(ctx0, GGML_TYPE_F32, n_blocks, n_tps, 1, 1,
+                score_inputs, 2, nullptr, 1, nullptr);
+        blocks->op_params[GGML_MOE_PIPELINE_PARAM] = GGML_QWEN4_BLOCK_SCORE;
+        ggml_tensor * select_inputs[] = { blocks, inp->cell_blk, kq_mask };
+        ggml_tensor * top_k = ggml_custom_4d(ctx0, GGML_TYPE_I32, width, n_tps, 1, 1,
+                select_inputs, 3, nullptr, 1, nullptr);
+        top_k->op_params[GGML_MOE_PIPELINE_PARAM] = GGML_QWEN4_BLOCK_SELECT;
+        cb(top_k, "indexer_top_k", il);
+        return top_k;
+    }
     if (fused) {
         ggml_tensor * inputs[] = { score, inp->cell_blk, inp->bias, kq_mask };
         expanded = ggml_custom_4d(ctx0, GGML_TYPE_F32, n_kv, n_tps, 1, 1, inputs, 4,
@@ -921,9 +936,6 @@ ggml_tensor * llama_model_qwen4exp::graph::build_qsa_top_k(
         }
     }
     cb(expanded, "indexer_score_tokens", il);
-
-    // the reference returns indexer_top_k + compress_ratio - 1: whole blocks plus the tail
-    const int64_t width = std::min<int64_t>(n_kv, (int64_t) hparams.indexer_top_k + r - 1);
 
     ggml_tensor * top_k = ggml_top_k(ctx0, expanded, width);
     if (fused) {
@@ -980,32 +992,6 @@ ggml_tensor * llama_model_qwen4exp::graph::build_attn_qsa(
 
     ggml_tensor * kq_mask = inp->get_kq_mask();
 
-    // prepare new kq mask - starts filled with -INFINITY
-    ggml_tensor * kq_mask_all = ggml_fill(ctx0, kq_mask, -INFINITY);
-
-    // reshape KQ mask into tensor with rows of size 1:
-    // [n_kv, n_batch, 1, n_stream] -> [1, n_kv, n_batch, n_stream]
-    kq_mask_all = ggml_view_4d(ctx0, kq_mask_all, 1, kq_mask_all->ne[0], kq_mask_all->ne[1], kq_mask_all->ne[3], kq_mask_all->nb[0], kq_mask_all->nb[1], kq_mask_all->nb[2], 0);
-
-    // reshape top_k indices: [n_top_k, n_batch, 1, n_stream] -> [n_top_k, n_batch, n_stream, 1]
-    ggml_tensor * top_k_3d = ggml_view_4d(ctx0, top_k, top_k->ne[0], top_k->ne[1], top_k->ne[3], 1, top_k->nb[1], top_k->nb[2], top_k->ne[3]*top_k->nb[3], 0);
-
-    // prepare zero-filled tensor with rows of size 1: [1, n_top_k, n_batch, n_stream]
-    // this will be our source of zero values for unmasking top k mask elements
-    ggml_tensor * zeros = ggml_new_tensor_1d(ctx0, GGML_TYPE_F32, ggml_nelements(top_k));
-    zeros = ggml_reshape_4d(ctx0, ggml_fill(ctx0, zeros, 0.0f), 1, top_k_3d->ne[0], top_k_3d->ne[1], top_k_3d->ne[2]);
-
-    // modify KQ mask by unmasking elements that are in top_k indices
-    // ggml_set_rows([1, n_kv, n_batch, n_stream], [1, n_top_k, n_batch, n_stream], [n_top_k, n_batch, n_stream, 1])
-    ggml_tensor * kq_mask_top_k = ggml_set_rows(ctx0, kq_mask_all, zeros, top_k_3d);
-
-    // reshape to restore the original shape of KQ mask:
-    // [1, n_kv, n_batch, n_stream] -> [n_kv, n_batch, 1, n_stream]
-    kq_mask_top_k = ggml_view_4d(ctx0, kq_mask_top_k, kq_mask_top_k->ne[1], kq_mask_top_k->ne[2], 1, kq_mask_top_k->ne[3], kq_mask_top_k->nb[2], kq_mask_top_k->nb[3], kq_mask_top_k->nb[3], 0);
-
-    // combine with the original kq mask
-    kq_mask_top_k = ggml_add(ctx0, kq_mask_top_k, kq_mask);
-
     ggml_tensor * q = q_cur;
     ggml_tensor * k = mctx_cur->get_k(ctx0, il);
     ggml_tensor * v = mctx_cur->get_v(ctx0, il);
@@ -1019,7 +1005,54 @@ ggml_tensor * llama_model_qwen4exp::graph::build_attn_qsa(
         v = ggml_cast(ctx0, v, GGML_TYPE_F16);
     }
 
-    ggml_tensor * cur = build_attn_mha(q, k, v, nullptr, kq_mask_top_k, nullptr, nullptr, kq_scale, il);
+    ggml_tensor * cur;
+    if (top_k->op == GGML_OP_CUSTOM &&
+            top_k->op_params[GGML_MOE_PIPELINE_PARAM] == GGML_QWEN4_BLOCK_SELECT &&
+            hparams.f_max_alibi_bias == 0.0f && !hparams.attn_soft_cap &&
+            k->ne[2] >= 6144 && k->ne[2] <= 131072 && k->ne[2] % 64 == 0 &&
+            q->type == GGML_TYPE_F32 && q->ne[0] == 256 && q->ne[1] == 16 && q->ne[3] == 1 &&
+            q->nb[0] == sizeof(float) && q->nb[1] % (4*sizeof(float)) == 0 && q->nb[2] % (4*sizeof(float)) == 0 &&
+            k->type == GGML_TYPE_F16 && v->type == GGML_TYPE_F16 && ggml_is_contiguous(k) && ggml_is_contiguous(v) &&
+            k->ne[0] == 256 && k->ne[1] == 2 && k->ne[3] == 1 && ggml_are_same_shape(k, v)) {
+        ggml_tensor * mask_inputs[] = { top_k, kq_mask };
+        ggml_tensor * bits = ggml_custom_4d(ctx0, GGML_TYPE_I32, k->ne[2]/32, q->ne[2], 1, 1,
+                mask_inputs, 2, nullptr, 1, nullptr);
+        bits->op_params[GGML_MOE_PIPELINE_PARAM] = GGML_QWEN4_SPARSE_MASK;
+        ggml_tensor * attn_inputs[] = { q, k, v, bits };
+        cur = ggml_custom_4d(ctx0, GGML_TYPE_F32, 256, 16, q->ne[2], 1,
+                attn_inputs, 4, nullptr, 1, nullptr);
+        cur->op_params[GGML_MOE_PIPELINE_PARAM] = GGML_QWEN4_SPARSE_GQA;
+        memcpy(cur->op_params, &kq_scale, sizeof(kq_scale));
+        cur = ggml_reshape_2d(ctx0, cur, 256*16, q->ne[2]);
+    } else {
+        // prepare new kq mask - starts filled with -INFINITY
+        ggml_tensor * kq_mask_all = ggml_fill(ctx0, kq_mask, -INFINITY);
+
+        // reshape KQ mask into tensor with rows of size 1:
+        // [n_kv, n_batch, 1, n_stream] -> [1, n_kv, n_batch, n_stream]
+        kq_mask_all = ggml_view_4d(ctx0, kq_mask_all, 1, kq_mask_all->ne[0], kq_mask_all->ne[1], kq_mask_all->ne[3], kq_mask_all->nb[0], kq_mask_all->nb[1], kq_mask_all->nb[2], 0);
+
+        // reshape top_k indices: [n_top_k, n_batch, 1, n_stream] -> [n_top_k, n_batch, n_stream, 1]
+        ggml_tensor * top_k_3d = ggml_view_4d(ctx0, top_k, top_k->ne[0], top_k->ne[1], top_k->ne[3], 1, top_k->nb[1], top_k->nb[2], top_k->ne[3]*top_k->nb[3], 0);
+
+        // prepare zero-filled tensor with rows of size 1: [1, n_top_k, n_batch, n_stream]
+        // this will be our source of zero values for unmasking top k mask elements
+        ggml_tensor * zeros = ggml_new_tensor_1d(ctx0, GGML_TYPE_F32, ggml_nelements(top_k));
+        zeros = ggml_reshape_4d(ctx0, ggml_fill(ctx0, zeros, 0.0f), 1, top_k_3d->ne[0], top_k_3d->ne[1], top_k_3d->ne[2]);
+
+        // modify KQ mask by unmasking elements that are in top_k indices
+        // ggml_set_rows([1, n_kv, n_batch, n_stream], [1, n_top_k, n_batch, n_stream], [n_top_k, n_batch, n_stream, 1])
+        ggml_tensor * kq_mask_top_k = ggml_set_rows(ctx0, kq_mask_all, zeros, top_k_3d);
+
+        // reshape to restore the original shape of KQ mask:
+        // [1, n_kv, n_batch, n_stream] -> [n_kv, n_batch, 1, n_stream]
+        kq_mask_top_k = ggml_view_4d(ctx0, kq_mask_top_k, kq_mask_top_k->ne[1], kq_mask_top_k->ne[2], 1, kq_mask_top_k->ne[3], kq_mask_top_k->nb[2], kq_mask_top_k->nb[3], kq_mask_top_k->nb[3], 0);
+
+        // combine with the original kq mask
+        kq_mask_top_k = ggml_add(ctx0, kq_mask_top_k, kq_mask);
+
+        cur = build_attn_mha(q, k, v, nullptr, kq_mask_top_k, nullptr, nullptr, kq_scale, il);
+    }
     cb(cur, "kqv_out", il);
 
     // the rotation is its own inverse, so undo it on the value side of the output

@@ -51,6 +51,14 @@ static bool test_qwen4(ggml_backend_t backend, int width) {
     selected->op_params[GGML_MOE_PIPELINE_PARAM] = GGML_QWEN4_QSA4;
     compare(top, selected, "top_k_set");
 
+    ggml_tensor * block_inputs[] = {dots, bias};
+    auto * block_scores = ggml_custom_4d(ctx, GGML_TYPE_F32, blocks, nt, 1, 1, block_inputs, 2, nullptr, 1, nullptr);
+    block_scores->op_params[GGML_MOE_PIPELINE_PARAM] = GGML_QWEN4_BLOCK_SCORE;
+    ggml_tensor * select_inputs[] = {block_scores, cells, mask};
+    auto * block_selected = ggml_custom_4d(ctx, GGML_TYPE_I32, 2051, nt, 1, 1, select_inputs, 3, nullptr, 1, nullptr);
+    block_selected->op_params[GGML_MOE_PIPELINE_PARAM] = GGML_QWEN4_BLOCK_SELECT;
+    compare(selected, block_selected, "block_top_k_set");
+
     auto * x = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, 8192, nt);
     auto * gate = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, 8192, nt);
     auto * gamma = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, 8192);
@@ -121,9 +129,29 @@ static bool test_qwen4(ggml_backend_t backend, int width) {
         return ggml_flash_attn_ext(ctx, query, ggml_permute(ctx, a, 0, 2, 1, 3),
                 ggml_permute(ctx, c, 0, 2, 1, 3), mask, 1.0f/16, 0, 0);
     };
-    auto * tiled_attn = attn(ggml_cast(ctx, key, GGML_TYPE_F16), ggml_cast(ctx, value, GGML_TYPE_F16));
+    auto * key_f16 = ggml_cast(ctx, key, GGML_TYPE_F16);
+    auto * value_f16 = ggml_cast(ctx, value, GGML_TYPE_F16);
+    auto * tiled_attn = attn(key_f16, value_f16);
     tiled_attn->op_params[GGML_MOE_PIPELINE_PARAM] = GGML_QWEN4_TILES;
     compare(attn(key, value), tiled_attn, "attention");
+    if (width >= 6144) {
+        auto * masked = ggml_fill(ctx, mask, -INFINITY);
+        auto * zeros = ggml_fill(ctx, ggml_new_tensor_3d(ctx, GGML_TYPE_F32, 1, 2051, nt), 0.0f);
+        masked = ggml_set_rows(ctx, ggml_reshape_3d(ctx, masked, 1, width, nt), zeros, selected);
+        masked = ggml_add(ctx, ggml_reshape_2d(ctx, masked, width, nt), mask);
+        auto * dense = ggml_flash_attn_ext(ctx, query, ggml_permute(ctx, key_f16, 0, 2, 1, 3),
+                ggml_permute(ctx, value_f16, 0, 2, 1, 3), masked, 1.0f/16, 0, 0);
+        dense->op_params[GGML_MOE_PIPELINE_PARAM] = GGML_QWEN4_TILES;
+        ggml_tensor * mask_inputs[] = {block_selected, mask};
+        auto * bits = ggml_custom_4d(ctx, GGML_TYPE_I32, width/32, nt, 1, 1, mask_inputs, 2, nullptr, 1, nullptr);
+        bits->op_params[GGML_MOE_PIPELINE_PARAM] = GGML_QWEN4_SPARSE_MASK;
+        ggml_tensor * attn_inputs[] = {ggml_permute(ctx, query, 0, 2, 1, 3), key_f16, value_f16, bits};
+        auto * compact = ggml_custom_4d(ctx, GGML_TYPE_F32, 256, 16, nt, 1, attn_inputs, 4, nullptr, 1, nullptr);
+        compact->op_params[GGML_MOE_PIPELINE_PARAM] = GGML_QWEN4_SPARSE_GQA;
+        const float scale = 1.0f/16;
+        std::memcpy(compact->op_params, &scale, sizeof(scale));
+        compare(dense, compact, "compact_attention");
+    }
 
     // Check both the single-token result and the in-place state update.
     constexpr int D = 128*128*32;
@@ -214,7 +242,7 @@ static bool test_qwen4(ggml_backend_t backend, int width) {
         }
         if (t == cells) {
             std::vector<int32_t> indices(width);
-            for (int i = 0; i < width; ++i) indices[i] = (i*37%width)/4;
+            for (int i = 0; i < width; ++i) indices[i] = (width == 6144 ? i : i*37%width)/4;
             ggml_backend_tensor_set(t, indices.data(), 0, ggml_nbytes(t));
         } else if (t->type == GGML_TYPE_F32) {
             ggml_backend_tensor_set(t, data.data(), 0, ggml_nbytes(t));
@@ -241,12 +269,12 @@ static bool test_qwen4(ggml_backend_t backend, int width) {
     bool ok = true;
     for (const auto & t : tests) {
         if (ggml_nbytes(t.optimized) != ggml_nbytes(t.reference)) throw std::runtime_error("size mismatch");
-        if (t.optimized == selected) {
+        if (t.optimized == selected || t.optimized == block_selected) {
             // TOP_K does not specify output order. Compare complete sets,
             // including the exact cells selected from ties at the cutoff.
             std::vector<int32_t> a(ggml_nelements(top)), b(a.size());
-            ggml_backend_tensor_get(top, a.data(), 0, ggml_nbytes(top));
-            ggml_backend_tensor_get(selected, b.data(), 0, ggml_nbytes(selected));
+            ggml_backend_tensor_get(t.reference, a.data(), 0, ggml_nbytes(t.reference));
+            ggml_backend_tensor_get(t.optimized, b.data(), 0, ggml_nbytes(t.optimized));
             for (size_t i = 0; i < a.size(); i += top->ne[0]) {
                 std::sort(a.begin()+i, a.begin()+i+top->ne[0]);
                 std::sort(b.begin()+i, b.begin()+i+top->ne[0]);
@@ -339,7 +367,7 @@ int main() {
     auto backend = ggml_backend_init_by_name("MTL0", nullptr);
     if (!backend) throw std::runtime_error("Metal is required");
     bool ok = true;
-    for (int width : {3072, 4352, 6144, 12544, 65536, 67584, 78848}) ok &= test_qwen4(backend, width);
+    for (int width : {3072, 4352, 6144, 12544, 65536, 67584, 78848, 131072}) ok &= test_qwen4(backend, width);
     for (auto type : {GGML_TYPE_Q4_K, GGML_TYPE_Q5_K, GGML_TYPE_Q6_K, GGML_TYPE_IQ4_XS, GGML_TYPE_Q8_0}) {
         ok &= test_projection(backend, type, 4096, 2048);
     }

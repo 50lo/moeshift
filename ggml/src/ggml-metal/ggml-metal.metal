@@ -11464,13 +11464,12 @@ template [[host_name("kernel_count_equal_i32")]] kernel kernel_count_equal_t ker
 // Descending bitonic sort with exactly the same compare-exchanges as argsort.
 // Only the cross-SIMD columns need threadgroup memory and barriers.
 template<ushort N, typename Index>
-inline ushort qwen4_sort(
-        device const float * src,
+inline ushort qwen4_sort_value(
+        float value,
         threadgroup float * values,
         threadgroup Index * ids,
         ushort col, ushort len) {
     ushort id = col;
-    float value = id < len ? src[id] : 0;
     for (ushort k = 2; k <= N; k *= 2) {
         for (ushort j = k/2; j > 0; j /= 2) {
             float other;
@@ -11497,6 +11496,15 @@ inline ushort qwen4_sort(
     return id;
 }
 
+template<ushort N, typename Index>
+inline ushort qwen4_sort(
+        device const float * src,
+        threadgroup float * values,
+        threadgroup Index * ids,
+        ushort col, ushort len) {
+    return qwen4_sort_value<N>(col < len ? src[col] : 0.0f, values, ids, col, len);
+}
+
 kernel void kernel_qwen4_router_sort(
         device const float * src,
         device       int   * dst,
@@ -11510,26 +11518,23 @@ kernel void kernel_qwen4_router_sort(
 // In a long QSA prompt the eight query heads of a KV head have the
 // same visible cells. Work on one token at a time so an 8-cell slice
 // with no visible key can be skipped in both matrix products.
-kernel void kernel_qwen4_gqa(
+template<bool COMPACT>
+inline void qwen4_gqa(
         constant ggml_metal_kargs_flash_attn_ext & args,
         device const char * q,
         device const char * k,
         device const char * v,
         device const char * mask,
-        device float * out [[buffer(6)]],
-        uint2 group [[threadgroup_position_in_grid]],
-        ushort lane [[thread_index_in_simdgroup]],
-        ushort sg [[simdgroup_index_in_threadgroup]]) {
-    threadgroup half query[8*256];
-    threadgroup float scores[8*64];
-    threadgroup float scales[8*8];
+        device float * out,
+        uint2 group, ushort lane, ushort sg,
+        threadgroup half * query, threadgroup float * scores, threadgroup float * scales) {
     simdgroup_float8x8 acc[8];
     FOR_UNROLL (ushort c = 0; c < 8; ++c) acc[c] = make_filled_simdgroup_matrix<float, 8>(0.f);
     const uint t = group.x, h = group.y;
     q += t*args.nb01 + h*8*args.nb02;
     k += h*args.nb12;
     v += h*args.nb22;
-    device const half2 * bias = (device const half2 *)(mask + t*args.nb31);
+    mask += t*args.nb31;
     float m[2] = {-FLT_MAX/2, -FLT_MAX/2};
     float sum[2] = {0, 0};
     FOR_UNROLL (ushort j = 0; j < 2; ++j) {
@@ -11541,7 +11546,15 @@ kernel void kernel_qwen4_gqa(
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
     for (uint b = 0; b < args.ne11/64; ++b) {
-        const half2 add = bias[b*32+lane];
+        half2 add;
+        if (COMPACT) {
+            const uint2 bits = ((device const uint2 *)mask)[b];
+            if (!(bits.x | bits.y)) continue;
+            const uint pair = (bits[lane/16] >> ((lane%16)*2)) & 3;
+            add = half2(pair & 1 ? half(0) : half(-INFINITY), pair & 2 ? half(0) : half(-INFINITY));
+        } else {
+            add = ((device const half2 *)mask)[b*32+lane];
+        }
         const uint bits = simd_or(any(as_type<ushort2>(add) != ushort2(0xfc00)) ? 1u << (lane/4) : 0u);
         if (!bits) continue;
         for (uint u = sg; u < 8; u += 4) {
@@ -11599,6 +11612,54 @@ kernel void kernel_qwen4_gqa(
         acc[c].thread_elements()[0] *= scale.thread_elements()[0];
         acc[c].thread_elements()[1] *= scale.thread_elements()[1];
         simdgroup_store(acc[c], out + (t*2+h)*8*256 + sg*64+c*8, 256);
+    }
+}
+
+kernel void kernel_qwen4_gqa(
+        constant ggml_metal_kargs_flash_attn_ext & args,
+        device const char * q, device const char * k, device const char * v, device const char * mask,
+        device float * out [[buffer(6)]],
+        uint2 group [[threadgroup_position_in_grid]],
+        ushort lane [[thread_index_in_simdgroup]],
+        ushort sg [[simdgroup_index_in_threadgroup]]) {
+    threadgroup half query[8*256];
+    threadgroup float scores[8*64];
+    threadgroup float scales[8*8];
+    qwen4_gqa<false>(args, q, k, v, mask, out, group, lane, sg, query, scores, scales);
+}
+
+kernel void kernel_qwen4_sparse_gqa(
+        device const char * q, device const char * k, device float * out, device const char * v,
+        constant ggml_metal_kargs_flash_attn_ext & args, device const char * mask,
+        uint2 group [[threadgroup_position_in_grid]],
+        ushort lane [[thread_index_in_simdgroup]],
+        ushort sg [[simdgroup_index_in_threadgroup]]) {
+    threadgroup half query[8*256];
+    threadgroup float scores[8*64];
+    threadgroup float scales[8*8];
+    qwen4_gqa<true>(args, q, k, v, mask, out, group, lane, sg, query, scores, scales);
+}
+
+kernel void kernel_qwen4_sparse_mask(
+        device const int * selected, device const half * mask, device uint * out,
+        constant uint2 & dims, threadgroup atomic_uint * words [[threadgroup(0)]],
+        uint row [[threadgroup_position_in_grid]], ushort lane [[thread_index_in_threadgroup]]) {
+    selected += row*dims.y;
+    mask += ulong(row)*dims.x*32;
+    out += row*dims.x;
+    for (uint i = lane; i < dims.x; i += 256) {
+        atomic_store_explicit(&words[i], 0u, memory_order_relaxed);
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    for (uint i = lane; i < dims.y; i += 256) {
+        const uint cell = selected[i];
+        if (as_type<ushort>(mask[cell]) != 0xfc00) {
+            atomic_fetch_or_explicit(&words[cell/32], 1u << (cell%32), memory_order_relaxed);
+        }
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    for (uint i = lane; i < dims.x; i += 256) {
+        out[i] = atomic_load_explicit(&words[i], memory_order_relaxed);
     }
 }
 
@@ -11872,6 +11933,136 @@ template [[host_name("kernel_qwen4_select6")]] kernel qwen4_select_t kernel_qwen
 template [[host_name("kernel_qwen4_select24")]] kernel qwen4_select_t kernel_qwen4_select<24>;
 template [[host_name("kernel_qwen4_select64")]] kernel qwen4_select_t kernel_qwen4_select<64>;
 template [[host_name("kernel_qwen4_select_long")]] kernel qwen4_select_t kernel_qwen4_select<0>;
+
+kernel void kernel_qwen4_block_score(
+        device const float * dots,
+        device const float * bias,
+        device float * out,
+        constant uint & blocks,
+        uint2 pos [[thread_position_in_grid]]) {
+    if (pos.x >= blocks) return;
+    const uint j = pos.y*4*blocks + pos.x;
+    const float4 heads = float4(dots[j], dots[j + blocks], dots[j + 2*blocks], dots[j + 3*blocks]);
+    const uint i = pos.y*blocks + pos.x;
+    out[i] = sum(fmax(0.0f, heads)) + bias[i];
+}
+
+inline float4 qwen4_cell_scores(
+        device const float * scores,
+        device const int4 * cells,
+        device const half4 * mask,
+        uint group) {
+    const int4 ids = cells[group];
+    const float first = scores[ids.x];
+    const float4 block = all(ids == ids.x) ? float4(first)
+            : float4(first, scores[ids.y], scores[ids.z], scores[ids.w]);
+    return block + float4(mask[group]);
+}
+
+// Rank compact block scores by their cell multiplicity. Gather per-cell
+// scores only for a mixed physical group or the run that splits a tie.
+kernel void kernel_qwen4_block_select(
+        device const float * scores,
+        device const int4 * cells,
+        device int * out,
+        device const half4 * mask,
+        constant uint2 & dims,
+        uint row [[threadgroup_position_in_grid]],
+        ushort col [[thread_index_in_threadgroup]],
+        ushort sg [[simdgroup_index_in_threadgroup]],
+        ushort lane [[thread_index_in_simdgroup]]) {
+    threadgroup atomic_uint bins[256*16];
+    threadgroup uint counts[32];
+    threadgroup uint cut[2];
+    threadgroup float values[1024];
+    threadgroup ushort ids[1024];
+    const uint groups = dims.x/4;
+    scores += ulong(row)*groups;
+    mask += ulong(row)*groups;
+    out += row*dims.y;
+
+    uint threshold = 0, greater = 0, prefix = 0;
+    for (int shift = 24; shift >= 0; shift -= 8) {
+        FOR_UNROLL (ushort i = 0; i < 4; ++i) {
+            atomic_store_explicit(&bins[i*1024+col], 0u, memory_order_relaxed);
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        for (uint group = col; group < groups; group += 1024) {
+            const float4 f = qwen4_cell_scores(scores, cells, mask, group);
+            if (all(f == f.x)) {
+                const uint key = qwen4_ordered_key(f.x);
+                if ((key & prefix) == threshold) {
+                    const uint bin = ((key >> shift) & 255)*16 + lane%16;
+                    atomic_fetch_add_explicit(&bins[bin], 4u, memory_order_relaxed);
+                }
+            } else {
+                FOR_UNROLL (ushort i = 0; i < 4; ++i) {
+                    const uint key = qwen4_ordered_key(f[i]);
+                    if ((key & prefix) == threshold) {
+                        const uint bin = ((key >> shift) & 255)*16 + lane%16;
+                        atomic_fetch_add_explicit(&bins[bin], 1u, memory_order_relaxed);
+                    }
+                }
+            }
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        uint count = 0;
+        if (col < 256) {
+            FOR_UNROLL (ushort i = 0; i < 16; ++i) {
+                count += atomic_load_explicit(&bins[(255-col)*16+i], memory_order_relaxed);
+            }
+        }
+        const uint n = simd_sum(count);
+        if (!lane) counts[sg] = n;
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        const uint before = greater + simd_shuffle(simd_prefix_exclusive_sum(counts[lane]), sg)
+                              + simd_prefix_exclusive_sum(count);
+        if (before < dims.y && before+count >= dims.y) {
+            cut[0] = (255u-col) << shift;
+            cut[1] = before;
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        threshold |= cut[0];
+        greater = cut[1];
+        prefix |= 255u << shift;
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+    }
+
+    uint remaining = dims.y - greater;
+    uint offset = 0;
+    device const int * cell = (device const int *)cells;
+    device const half * cell_mask = (device const half *)mask;
+    // Preserve the original 1024-cell run order, even when the physical
+    // cache is permuted or the cutoff passes through a partial block.
+    for (uint start = 0; start < dims.x; start += 1024) {
+        const uint idx = start + col;
+        const bool valid = idx < dims.x;
+        const float value = valid ? scores[cell[idx]] + float(cell_mask[idx]) : 0.0f;
+        const uint key = valid ? qwen4_ordered_key(value) : 0;
+        const bool high = valid && key > threshold;
+        const bool equal = valid && key == threshold;
+        const uint flags = uint(high) + (uint(equal) << 16);
+        const uint n = simd_sum(flags);
+        if (!lane) counts[sg] = n;
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        const uint part = counts[lane];
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        const uint total = simd_sum(part);
+        const uint ties = total >> 16;
+        const uint take = min(remaining, ties);
+        const uint size = (total & 65535) + take;
+        if (take && take < ties) {
+            const ushort id = qwen4_sort_value<1024>(value, values, ids, col, min(1024u, dims.x-start));
+            if (col < size) out[offset+col] = start+id;
+        } else {
+            const uint rank = simd_shuffle(simd_prefix_exclusive_sum(part), sg) + simd_prefix_exclusive_sum(flags);
+            if (high || (take && equal)) out[offset+(rank & 65535)+(take ? rank >> 16 : 0)] = idx;
+        }
+        offset += size;
+        remaining -= take;
+        if (offset == dims.y) break;
+    }
+}
 
 kernel void kernel_qwen4_sort_blocks(
         constant ggml_metal_kargs_argsort & args,

@@ -78,6 +78,17 @@ across the eight query heads of each KV head. It skips groups of eight
 fully masked cells and retains the original 64-cell softmax steps.
 The persistent K and V formats still come from the JSON configuration.
 
+The packed Qwen4-35B-A3B Metal path can rank four-token block scores directly
+for text batches of at least 256 tokens. The histogram counts all cells that
+share a score and uses individual scores for mixed groups. It keeps the
+original order of 1,024-cell runs when the cutoff splits a tie, including
+partially visible blocks and permuted cache positions.
+
+For the matching tiled grouped-query kernel, the selected visible cells use
+one bit per cache position. This replaces the dense attention mask built from
+the selection. The kernel still advances in the same 64-cell softmax steps.
+Small batches and other model shapes use the existing attention path.
+
 With the same batch size, additional context still increases the cost of
 scanning scores and masks. To check for a sudden slowdown, compare adjacent
 batches using the differences in token counts and elapsed times from

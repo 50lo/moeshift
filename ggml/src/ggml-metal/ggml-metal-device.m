@@ -1088,6 +1088,10 @@ bool ggml_metal_device_supports_op(ggml_metal_device_t dev, const struct ggml_te
                    op->op_params[GGML_MOE_PIPELINE_PARAM] == GGML_QWEN4_INJECT4 ||
                    op->op_params[GGML_MOE_PIPELINE_PARAM] == GGML_QWEN4_MOE8 ||
                    op->op_params[GGML_MOE_PIPELINE_PARAM] == GGML_QWEN4_MIX4 ||
+                   op->op_params[GGML_MOE_PIPELINE_PARAM] == GGML_QWEN4_BLOCK_SCORE ||
+                   op->op_params[GGML_MOE_PIPELINE_PARAM] == GGML_QWEN4_BLOCK_SELECT ||
+                   op->op_params[GGML_MOE_PIPELINE_PARAM] == GGML_QWEN4_SPARSE_MASK ||
+                   op->op_params[GGML_MOE_PIPELINE_PARAM] == GGML_QWEN4_SPARSE_GQA ||
                    op->op_params[GGML_MOE_PIPELINE_PARAM] == GGML_QWEN4_QSA4;
         case GGML_OP_MAP_CUSTOM1:
         case GGML_OP_MAP_CUSTOM2:
