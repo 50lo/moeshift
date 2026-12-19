@@ -36,11 +36,28 @@ read, writing each one straight into its slot. With the prefill pipeline
 enabled, batches of at least 512 tokens start staging a full layer when at
 least 75% of its experts are needed. A dense layer also starts the next read
 while Metal computes. Sparse routing uses the bounded reads when there is no
-staged read for the current layer. The Qwen profiles use full-layer reads
-starting at 1,024 tokens. Packed Qwen4-35B-A3B alternates two layer buffers
+staged read for the current layer. The Qwen profiles normally use full-layer reads
+starting at 1,024 tokens. [Mode 2](../../configs/README.md#repeated-coding-requests-on-a-32-gb-mac)
+uses 256 tokens on packed Qwen4-35B-A3B and reads through file descriptors
+in both phases so macOS can reuse clean pages without mapping the expert
+files into the worker. Packed Qwen4-35B-A3B alternates two layer buffers
 so Metal can use a layer directly while the next one loads. With the
 ordinary layout, Qwen4-35B-A3B copies disjoint experts from the staged
 layer into their slots concurrently.
+
+### Qwen4 code edits
+
+For cached text requests over 64 tokens with one checkpoint, streamed
+Qwen4-35B-A3B without MTP keeps a single split 16 tokens before the end.
+This leaves room for the chat suffix and edits to the final tokens. If
+the latest user message starts within the preceding checkpoint spacing
+(default 256 tokens), the server uses that boundary instead. It skips
+the split when an existing checkpoint is already close enough.
+
+The server still validates the shared token prefix before restoring
+recurrent state. Edits before the checkpoint may need a full prefill.
+Media, MTP and multiple-checkpoint configurations retain the usual splits.
+Changing the batch boundaries can change generated text through rounding.
 
 ### Qwen4-35B-A3B on Apple Silicon
 

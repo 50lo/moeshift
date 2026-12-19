@@ -175,11 +175,14 @@ weights directly into their slots. Only the missing phase waits for the
 last read. The CPU polls the shared IDs, which can increase CPU usage.
 
 For packed Qwen4-35B-A3B the GPU publishes IDs and computes resident experts in
-one command buffer. On macOS, the loader checks whether all pages of a requested
+one command buffer. By default on macOS, the loader checks whether all pages of a requested
 expert are resident in a read-only mapping of its packed file. On a hit, two
 workers can copy disjoint halves to the same slot. A cold or unavailable mapping
 uses the existing descriptor reader. Clean file pages remain reclaimable by
-macOS. The mappings do not reserve Metal storage for the full files.
+macOS. The mappings do not reserve Metal storage for the full files. In [pipeline mode 2](../configs/README.md#repeated-coding-requests-on-a-32-gb-mac)
+the worker uses cached descriptor reads instead and keeps only the active
+conversation. The [single-checkpoint policy](les/adaptive-prefill.md#qwen4-code-edits)
+can reuse the shared prefix after small edits.
 
 ```mermaid
 sequenceDiagram

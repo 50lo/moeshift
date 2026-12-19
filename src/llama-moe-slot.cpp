@@ -1646,7 +1646,7 @@ install_timing start_demand(
         const int fd = _open(path.c_str(), _O_RDONLY | _O_BINARY);
 #else
         const int fd = open(path.c_str(), O_RDONLY | O_CLOEXEC);
-        if ((prompt_bytes || experts_nocache_desired()) && fcntl(fd, F_NOCACHE, 1) != 0) {
+        if (((prompt_bytes && !cached_packs) || experts_nocache_desired()) && fcntl(fd, F_NOCACHE, 1) != 0) {
             moe_log("F_NOCACHE 设置失败: %s", std::strerror(errno));
         }
 #endif
@@ -1972,6 +1972,7 @@ install_timing start_demand(
     // Runtime views have the original GGUF type and use the file stride.
     // The model tensors remain unmodified. Prompt and decode never overlap.
     std::map<ggml_tensor *, ggml_tensor> pack_views;
+    bool cached_packs = false;
     size_t prompt_bytes = 0;
     size_t decode_bytes = 0;
 
@@ -2028,6 +2029,11 @@ install_timing start_demand(
                     return !st.enabled || st.protected_cache.enabled();
                 });
         output_buffer = model.output->buffer;
+        // Mode 2 lets macOS keep clean file pages between coding requests.
+        // Read through descriptors in both phases so the worker does not
+        // accumulate a second, file-mapped resident set as it visits experts.
+        const char * pipeline = std::getenv("LLAMA_MOE_PREFILL_PIPELINE");
+        cached_packs = model.arch == LLM_ARCH_QWEN4EXP && pipeline && std::strcmp(pipeline, "2") == 0;
         prompt_bytes = 2*pitch;
         for (int il = 0; il < n; ++il) {
             auto & st = layers[il];
@@ -2041,7 +2047,7 @@ install_timing start_demand(
             const int fd = fd_for(st.dec_pack_path);
             const size_t size = st.dec_pack_base + n_expert*st.dec_pack_stride;
             struct stat info;
-            if (model.arch == LLM_ARCH_QWEN4EXP && fstat(fd, &info) == 0 && info.st_size >= (off_t) size) {
+            if (!cached_packs && model.arch == LLM_ARCH_QWEN4EXP && fstat(fd, &info) == 0 && info.st_size >= (off_t) size) {
                 void * mapping = mmap(nullptr, size, PROT_READ, MAP_SHARED, fd, 0);
                 if (mapping != MAP_FAILED) {
                     st.source = (uint8_t *) mapping;
@@ -2098,7 +2104,7 @@ install_timing start_demand(
 
     bool prefill_pipeline_enabled(int n_rows) const {
 #if defined(__APPLE__) && TARGET_OS_OSX
-        const int min_rows = model.arch == LLM_ARCH_INKLING2_LOOP ? 512 : 1024;
+        const int min_rows = cached_packs ? 256 : (model.arch == LLM_ARCH_INKLING2_LOOP ? 512 : 1024);
         if (!llm_arch_supports_les(model.arch) || n_rows < min_rows) {
             return false;
         }
@@ -2920,7 +2926,7 @@ void llama_moe_slot_runtime::set_adaptive_phase(bool decode) {
     }
     pimpl->was_window = false;
     pimpl->adaptive_decode = decode;
-    if (pimpl->prompt_bytes) pimpl->apply_experts_nocache(!decode);
+    if (pimpl->prompt_bytes && !pimpl->cached_packs) pimpl->apply_experts_nocache(!decode);
     if (decode) {
         size_t extra_bytes = 0;
         int protected_layers = 0;

@@ -116,6 +116,33 @@ zero shared decode slots and `args.spec-type` set to `none`. The 30 extra
 slots over the six-slot preset add about 1.42 GB of expert storage. The
 packed path skips prediction work and reads missing experts on demand.
 
+### Repeated coding requests on a 32 GB Mac
+
+For the packed Qwen4-35B-A3B IQ3_XXS preset, change these three fields in
+the existing model's `env` object. Keep the GGUF and expert paths, the
+65,536-token context and one checkpoint. Restart the server after editing.
+
+```json
+{
+  "LLAMA_MOE_PREFILL_PIPELINE": 2,
+  "LLAMA_MOE_PROTECTED_SLOTS": 60,
+  "LLAMA_MOE_PREFETCH_READ": 0
+}
+```
+
+Mode 2 lets macOS cache expert reads across prompts. It starts overlapping
+full-layer reads at 256 tokens. It keeps the active conversation and skips
+the separate archive of previous conversations, which otherwise has an
+8 GiB budget. Returning to an unrelated conversation may require processing
+its prompt again. macOS can use spare RAM for reclaimable file pages beyond
+the app's own footprint. The 60 protected slots add about 2.55 GB of expert
+storage over the six-slot preset. For lower memory use, restore the three
+values to `1`, `6` and `2`, respectively.
+
+Keep `cache_prompt` enabled in your client and put stable context before
+frequently edited text. See the [edit benchmark](../benchmarks/README.md#qwen4-code-edits)
+and [checkpoint policy](../docs/les/adaptive-prefill.md#qwen4-code-edits).
+
 ## Images with Qwen4
 
 Download [the Qwen4-35B-A3B BF16 vision projector](https://huggingface.co/ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF/blob/main/mmproj-Qwen4-35B-A3B-BF16.gguf).
@@ -198,7 +225,7 @@ The policy scores actual router demand with a 32-step half-life.
 | `env.LLAMA_MOE_PROTECTED_SLOTS` | `6` extra slots for Qwen4 and Inkling, `24` for Flash Next. [Packed Qwen4](../docs/les/protected-decode-cache.md#slot-ownership) also assigns four base slots to the protected tier when enabled. Larger values use more RAM and can reduce SSD reads. Set to `0` to disable the protected tier. |
 | `env.LLAMA_MOE_LOOKAHEAD_PREFETCH` | `1`; enable predictive expert reads |
 | `env.LLAMA_MOE_LOOKAHEAD_PREFETCH_DEPTH`, `env.LLAMA_MOE_PREFETCH_READ` | Reserve `3` prefetch slots and read at most `2` experts. [Qwen4-35B-A3B](../docs/les/protected-decode-cache.md#slot-ownership) ranks eight candidates and skips cache hits. |
-| `env.LLAMA_MOE_PREFILL_PIPELINE` | `1`; overlap prefill reads with computation |
+| `env.LLAMA_MOE_PREFILL_PIPELINE` | `0` disables pipelining, `1` overlaps prefill reads with computation (default), `2` enables [cached reads for packed Qwen4](#repeated-coding-requests-on-a-32-gb-mac). Other presets treat `2` as `1`. |
 | `env.LLAMA_GPU_KEEPALIVE` | `1`; keep the GPU active while the worker exists; `0` disables it |
 | `env.LLAMA_MOE_QUIET` | `1` suppress expert diagnostics; `0` enables them. |
 

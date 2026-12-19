@@ -194,6 +194,13 @@ int main(int argc, char ** argv) {
                     matches("qwen4exp.nextn_predict_layers", 1)) {
                 packed_qwen4 = true;
             }
+            const char * pipeline = std::getenv("LLAMA_MOE_PREFILL_PIPELINE");
+            if (packed_qwen4 && pipeline && std::string(pipeline) == "2") {
+                // Keep the active slot and its recurrent checkpoint. Avoid an
+                // additional 8 GiB of serialized conversations competing with
+                // the expert bank and the growing attention cache.
+                params.cache_ram_mib = 0;
+            }
             if (use_mtp && packed_qwen4) {
                 params.speculative.draft.n_max = 2;
                 std::cerr << "moeshift: Qwen4 IQ3_XXS draft-mtp n_max=2 (explicit)\n";

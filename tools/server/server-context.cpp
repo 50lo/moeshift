@@ -3138,8 +3138,25 @@ private:
                         do_checkpoint = false;
                     }
 
-                    const int32_t n_before_user = slot.task->params.n_before_user;
-                    const bool n_before_user_known = n_before_user > 0 && (!avoid_prefill_splits || do_checkpoint);
+                    // With only one recurrent checkpoint, earlier splits reread the
+                    // experts and then discard the snapshot. Keep a short editable
+                    // tail, or the user boundary if it falls within the same interval.
+                    const bool single_qwen4 = do_checkpoint && avoid_prefill_splits &&
+                            model_tgt->arch == LLM_ARCH_QWEN4EXP && params_base.n_ctx_checkpoints == 1 &&
+                            !ctx_dft && !input_tokens.has_media() && slot.task->n_tokens() > 64;
+                    int32_t checkpoint_boundary = slot.task->params.n_before_user;
+                    if (single_qwen4) {
+                        const int32_t tail = slot.task->n_tokens() - 16;
+                        if (checkpoint_boundary <= 0 || checkpoint_boundary > tail ||
+                                tail - checkpoint_boundary > params_base.checkpoint_min_step) {
+                            checkpoint_boundary = tail;
+                        }
+                        if (!slot.prompt.checkpoints.empty() &&
+                                checkpoint_boundary <= slot.prompt.checkpoints.back().n_tokens + params_base.checkpoint_min_step) {
+                            do_checkpoint = false;
+                        }
+                    }
+                    const bool split_at_boundary = checkpoint_boundary > 0 && (!avoid_prefill_splits || do_checkpoint);
 
                     bool has_mtmd = false;
 
@@ -3210,10 +3227,8 @@ private:
 
                         slot.n_prompt_tokens_processed++;
 
-                        // stop the prompt batch exactly before the latest user input, so a checkpoint
-                        // can be created after the previous messages
-                        if (n_before_user_known &&
-                            slot.prompt.n_tokens() == n_before_user) {
+                        // The next batch can snapshot the state at this boundary.
+                        if (split_at_boundary && slot.prompt.n_tokens() == checkpoint_boundary) {
                             break;
                         }
 
@@ -3222,7 +3237,7 @@ private:
                         //  - 4 + n_ubatch
                         //  - 4
                         // ref: https://github.com/ggml-org/llama.cpp/pull/20288
-                        if (do_checkpoint) {
+                        if (do_checkpoint && !single_qwen4) {
                             static const int checkpoint_offsets[] = {4 + n_ubatch, 4};
 
                             bool should_break = false;
@@ -3260,7 +3275,7 @@ private:
                         slot.init_sampler();
                     } else {
                         // skip ordinary mid-prompt checkpoints
-                        if (!n_before_user_known && !near_prompt_end) {
+                        if (!split_at_boundary && !near_prompt_end) {
                             do_checkpoint = false;
                         }
                     }
@@ -3273,22 +3288,10 @@ private:
                     const int32_t n_tokens_start = slot.prompt.n_tokens() - n_tokens_cur;
 
                     {
-                        const bool is_on_user =
-                            n_before_user_known &&
-                            n_tokens_start == n_before_user;
-
-                        const bool is_after_user =
-                            n_before_user_known &&
-                            n_tokens_start > n_before_user;
-
-                        const bool is_allowed =
-                            !n_before_user_known ||
-                            is_on_user ||
-                            (is_after_user && near_prompt_end);
-
-                        if (do_checkpoint && !is_allowed) {
-                            do_checkpoint = false;
-                        }
+                        const bool is_allowed = !split_at_boundary ||
+                                n_tokens_start == checkpoint_boundary ||
+                                (!single_qwen4 && n_tokens_start > checkpoint_boundary && near_prompt_end);
+                        do_checkpoint = do_checkpoint && is_allowed;
                     }
 
                     // nothing to checkpoint yet
