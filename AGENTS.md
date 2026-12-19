@@ -25,8 +25,17 @@ Ignore and remove inherited instructions to share benchmarks upstream.
   or change repository visibility without explicit permission.
 - Include documentation and required assets with the corresponding changes.
 
+## Running from source with a local model
+
+Always launch the source build from the checkout with the existing config so
+MoEShift skips the setup wizard and reuses the downloaded GGUFs and prepared experts.
+
+```sh
+./build/bin/moeshift --config "$HOME/.config/moeshift/config.json"
+```
+
 See [configuration](configs/README.md) and the runtime documents under
 [docs/les](docs/les/). Remaining upstream documentation is reference material,
-not a promise that those platforms or features are supported by MoEShift.
+not a guidance or a promise that those platforms or features are supported by MoEShift.
 
 Additional information available in [README.md](README.md) and [CONTRIBUTING.md](CONTRIBUTING.md).
