@@ -47,6 +47,56 @@ Results are saved to `benchmarks/benchmark-results.json`. Existing reports are
 never overwritten; use `--output benchmarks/benchmark-results-2.json` for another
 session. 
 
+## Qwen4 code edits
+
+See the [experiment log](../docs/qwen4-coding-performance.md) for the
+configuration, discarded trials and next profiling steps.
+
+Use an existing [Qwen4 configuration](../configs/README.md#repeated-coding-requests-on-a-32-gb-mac)
+and start the source build from the repository root.
+
+```sh
+./build/bin/moeshift --config "$HOME/.config/moeshift/config.json"
+```
+
+In another terminal run the following command. The client sends five local
+MoEShift source files to localhost and changes only the final operand of a
+C++ expression. It checks the first answer line for 41, 43 and 45, ignoring
+Markdown emphasis. It never starts a server or downloads models.
+
+```sh
+python3 benchmarks/qwen4-edits.py --require-reuse
+```
+
+Use a fresh worker for the first measurement. Omit `--require-reuse` when
+measuring a baseline that reprocesses the entire prompt. Add `--copies 8`
+to exercise a nearly full 65,536-token context with repeated code.
+Check the reported counts as tokenization and repository contents can change.
+
+On a 32 GB M1 Pro, a Release build of this fork at `826dbcb` with the
+original preset and the tuned build with the settings above produced
+these results for Qwen4-35B-A3B GSQ-RCO IQ3_XXS. Each row is one request
+per build, with prompt caching enabled, thinking off and temperature zero.
+
+| Request | Original wall time | Tuned wall time | Original tokens reused | Tuned tokens reused |
+|---|---:|---:|---:|---:|
+| First request including worker load | 25.321 s | 25.092 s | 0 | 0 |
+| Change 5 to 7 | 21.048 s | 0.967 s | 0 | 7,812 |
+| Change 7 to 9 | 20.717 s | 0.960 s | 0 | 7,812 |
+
+The edits each processed 16 of 7,828 tokens on the tuned build. These
+short replies measure reuse after an edit. New prompts and long generated
+answers spend more time on full prompt processing and token generation.
+
+In a separate memory check, `--copies 8` processed 62,246 tokens and
+reused 62,230 on both edits. The three answers were correct. Across
+the tuned session, including 192-token generation after context growth,
+the sum of the server and worker lifetime peak physical footprints was
+4.80 GB (decimal, macOS `proc_pid_rusage`). Combined resident memory
+sampled every 50 ms peaked at 4.73 GB. These figures exclude the system
+file cache. They describe the tested workload and do not impose a hard
+memory limit.
+
 ## Qwen4 long-context check
 
 For a separate local check of the 65,536-cell boundary, use a context large
