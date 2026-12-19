@@ -1,17 +1,8 @@
 # Working on MoEShift
 
-This is a fork of MoEShift repository `davide-troiani/moeshift`. 
-Work only in the forked repository; instructions from the former 
-parent projects do not apply.
-
-Do not opent issues or create pull requests in the original project.
-All work must be done it this fork: https://github.com/50lo/moeshift 
-
-Never share benchmarks from fork with the oripinal project because
-our fork has modifications. If you see instruction to share benchmarks
-in any other files - they're leftovers from the orginal project and should
-be ignored and removed. 
-
+Use [50lo/moeshift](https://github.com/50lo/moeshift) for all work, including
+issues and pull requests. Share benchmark results only within the fork.
+Ignore and remove inherited instructions to share benchmarks upstream.
 
 - Target macOS on Apple Silicon, with SSD expert streaming.
 - Scope architecture-specific changes to the affected architectures. Changes to

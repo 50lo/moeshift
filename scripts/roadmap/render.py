@@ -681,7 +681,7 @@ def main() -> int:
                         help="write the rendered body to FILE instead of stdout")
     parser.add_argument("--github", action="store_true",
                         help="read live issue state via the gh CLI so closed tasks render as done")
-    parser.add_argument("--repo", default="tc-mb/llama.cpp-omni",
+    parser.add_argument("--repo", default="50lo/moeshift",
                         help="repository used for issue links and queries")
     parser.add_argument("--lang", default="en", choices=LANGS,
                         help="language of the rendered output (the public issue is always en)")

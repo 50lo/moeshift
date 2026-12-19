@@ -199,7 +199,7 @@ class OnboardingTest(unittest.TestCase):
         self.assertEqual(json.loads(self.config.read_text()), json.loads(setup.TEMPLATE.read_text()))
         self.assertEqual(next(self.home.glob("config.json.backup-*")).read_bytes(), b"broken")
         self.assertIn(str(self.config), self.log.getvalue())
-        self.assertIn("https://github.com/davide-troiani/moeshift/blob/main/configs/README.md", self.log.getvalue())
+        self.assertIn("https://github.com/50lo/moeshift/blob/main/configs/README.md", self.log.getvalue())
 
     def test_download_resume_and_ignored_range(self):
         target = self.home / "model.gguf"

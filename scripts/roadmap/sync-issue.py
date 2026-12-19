@@ -84,7 +84,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
-    parser.add_argument("--repo", default="tc-mb/llama.cpp-omni")
+    parser.add_argument("--repo", default="50lo/moeshift")
     parser.add_argument("--apply", action="store_true",
                         help="actually write to GitHub (default is a dry run)")
     parser.add_argument("--pin", action="store_true",

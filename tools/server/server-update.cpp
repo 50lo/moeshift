@@ -17,8 +17,8 @@ constexpr size_t max_body = 2 * 1024 * 1024;
 std::filesystem::path cache_path() {
     const char * xdg = std::getenv("XDG_CACHE_HOME");
     const char * home = std::getenv("HOME");
-    if (xdg && *xdg) return std::filesystem::path(xdg) / "moeshift/releases.json";
-    if (home && *home) return std::filesystem::path(home) / "Library/Caches/moeshift/releases.json";
+    if (xdg && *xdg) return std::filesystem::path(xdg) / "moeshift/50lo/releases.json";
+    if (home && *home) return std::filesystem::path(home) / "Library/Caches/moeshift/50lo/releases.json";
     return {};
 }
 void save(const std::filesystem::path & path, const json & value) {
@@ -45,7 +45,7 @@ void notify(const json & releases) {
     if (tag.empty()) return;
     // A GitHub release need not be available in the Homebrew tap yet.
     std::cerr << "moeshift: Update available: " << MOESHIFT_VERSION << " -> " << tag
-              << "\n   Release and installation: https://github.com/davide-troiani/moeshift/releases/tag/" << tag << '\n';
+              << "\n   Release and installation: https://github.com/50lo/moeshift/releases/tag/" << tag << '\n';
 }
 std::optional<json> fetch(httplib::Client & client, std::chrono::milliseconds timeout = std::chrono::seconds(5)) {
     const auto deadline = std::chrono::steady_clock::now() + timeout;
@@ -56,7 +56,7 @@ std::optional<json> fetch(httplib::Client & client, std::chrono::milliseconds ti
         client.set_max_timeout(remaining);
         std::string body;
         const auto response = client.Get(
-            "/repos/davide-troiani/moeshift/releases?per_page=100&page=" + std::to_string(page),
+            "/repos/50lo/moeshift/releases?per_page=100&page=" + std::to_string(page),
             {{"Accept", "application/vnd.github+json"}, {"User-Agent", "MoEShift/" MOESHIFT_VERSION}},
             [&](const char * data, size_t size) {
                 if (body.size() + size > max_body || std::chrono::steady_clock::now() >= deadline) return false;

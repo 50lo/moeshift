@@ -5,15 +5,11 @@ on Macs with Apple Silicon; see the [supported LLM architectures](docs/supported
 
 ## Issues and pull requests
 
-Do not opent issues or create pull requests in the original project.
-All work must be done it the fork: https://github.com/50lo/moeshift 
+Use [50lo/moeshift](https://github.com/50lo/moeshift) for issues and pull requests.
 
 ## Benchmarks
 
-Never share benchmarks from fork with the oripinal project because
-this fork has modifications. If you see instruction to share benchmarks
-in any other files - they're leftovers from the orginal project and should
-be ignored and removed. 
+Share benchmark results only within [50lo/moeshift](https://github.com/50lo/moeshift).
 
 ## Build and test
 

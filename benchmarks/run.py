@@ -118,7 +118,7 @@ def run(args):
     with args.output.open('x', encoding='utf-8') as output:
         json.dump(report, output, indent=2, allow_nan=False)
         output.write('\n')
-    print('Benchmark complete. Review the JSON before attaching it to an issue.')
+    print('Benchmark complete.')
 
 
 def main():

@@ -1,11 +1,10 @@
 # Benchmarks
 
-Run the same LLM requests on your Mac but never share the results with the 
-original form because this is a fork with our own modifications and we 
-must avoid polluting benchmarks of the original project.
+Run the same LLM requests on your Mac to measure this fork. Share results only
+in [50lo/moeshift](https://github.com/50lo/moeshift/issues).
 
 Keep your normal working conditions: other apps, battery operation, Low Power
-Mode and different Mac models are all useful contexts. D
+Mode and different Mac models are all useful contexts.
 
 For the [Qwen4 measurements](../README.md#tests-and-benchmarks), see the
 [GSQ-RCO IQ3_XXS setup](../configs/README.md#qwen4-gsq-rco-iq3_xxs).

@@ -1,11 +1,11 @@
 name: Benchmark result
-description: Share the fixed short and long benchmarks from your Mac.
+description: Report the fixed short and long benchmarks for the 50lo/moeshift fork.
 title: "[Benchmark]: "
 body:
   - type: markdown
     attributes:
       value: |
-        Follow [benchmarks/README.md](https://github.com/davide-troiani/moeshift/blob/main/benchmarks/README.md).
+        Follow the [fork's benchmark guide](https://github.com/50lo/moeshift/blob/main/benchmarks/README.md).
         Keep your normal working conditions and describe them below. Review attachments before posting.
         Screenshots are optional; the JSON report is preferred. Do not attach models, credentials or personal paths.
   - type: input

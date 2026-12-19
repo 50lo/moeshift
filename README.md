@@ -45,12 +45,12 @@ to signal readiness and 2.31 s to answer.
 
 ## Quick start
 
-You'll need an Apple Silicon Mac with at least **8 GB of RAM** and
-[Homebrew](https://brew.sh/).
+You'll need an Apple Silicon Mac with at least **8 GB of RAM**.
+Clone the fork and follow the [source build and installation guide](docs/build.md).
 
 ```sh
-brew install davide-troiani/moeshift/moeshift
-moeshift
+git clone https://github.com/50lo/moeshift.git
+cd moeshift
 ```
 
 Choose a model on first launch. The first preset uses the same Qwen4

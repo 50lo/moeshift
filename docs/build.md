@@ -91,8 +91,8 @@ numbers remain independent of the MoEShift application version.
 For a release, update `moeshift-version.txt`, commit it with the release changes,
 create the matching `v<version>` tag and build from that clean tagged checkout.
 Verify `moeshift --version` before packaging. Mark alpha/beta GitHub Releases as
-prereleases and official versions as full releases. Only published MoEShift Releases
-are queried; inherited local Git tags are never used to choose an update.
+prereleases and official versions as full releases. The checker queries
+[published releases in 50lo/moeshift](https://github.com/50lo/moeshift/releases).
 
 The build example above disables HTTPS. To enable live release checks, configure
 with `-DLLAMA_OPENSSL=ON` using the existing OpenSSL support (no new dependency is
@@ -105,8 +105,8 @@ releases; alphas accept all three. Installing a more stable version narrows the 
 Drafts and other prerelease suffixes are ignored. Notices on stderr link to the release;
 Homebrew availability must be checked separately.
 
-Attempts are cached for 24 hours in `$XDG_CACHE_HOME/moeshift/releases.json` or
-`~/Library/Caches/moeshift/releases.json`. GitHub receives the public request and the
+Attempts are cached for 24 hours in `$XDG_CACHE_HOME/moeshift/50lo/releases.json` or
+`~/Library/Caches/moeshift/50lo/releases.json`. GitHub receives the public request and the
 application version, but no model or configuration data. Network failures do not stop
 the server. HTTP requests share a five-second budget; system DNS can take longer.
 

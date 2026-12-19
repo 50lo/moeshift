@@ -34,7 +34,7 @@ int main() {
     httplib::Server server;
     int requests = 0;
     std::atomic<int> mode{0};
-    server.Get("/repos/davide-troiani/moeshift/releases", [&](const httplib::Request & req, httplib::Response & res) {
+    server.Get("/repos/50lo/moeshift/releases", [&](const httplib::Request & req, httplib::Response & res) {
         ++requests;
         if (mode == 1) { res.status = 500; return; }
         if (mode == 2) { res.set_content("invalid json", "application/json"); return; }
@@ -71,6 +71,7 @@ int main() {
     assert(mkdtemp(temp));
     setenv("XDG_CACHE_HOME", temp, 1);
     const auto path = cache_path();
+    assert(path == std::filesystem::path(temp) / "moeshift/50lo/releases.json");
     save(path, {{"checked_at", std::time(nullptr)}, {"releases", json::array({release("0.1.0-beta.1")})}});
     std::ostringstream output;
     auto previous = std::cerr.rdbuf(output.rdbuf());
@@ -78,7 +79,7 @@ int main() {
     assert(output.str().empty());
     { checker enabled(true); }
     std::cerr.rdbuf(previous);
-    assert(output.str().find("0.1.0-beta.1") != std::string::npos);
+    assert(output.str().find("https://github.com/50lo/moeshift/releases/tag/0.1.0-beta.1") != std::string::npos);
     assert(output.str().find("Update available") == output.str().rfind("Update available"));
     save(path, {{"checked_at", std::time(nullptr)}, {"releases", json::array({release("0.1.0")})}});
     assert(select(json::array({release("0.2.0-alpha.1")}), "0.1.0").empty());

@@ -508,7 +508,7 @@ def wizard(config_path, repair):
             save_config(config_path, default_config, original)
             heading("✓  Configuration created")
             print(f"Configuration file: {config_path}")
-            print("Manual setup guide: https://github.com/davide-troiani/moeshift/blob/main/configs/README.md")
+            print("Manual setup guide: https://github.com/50lo/moeshift/blob/main/configs/README.md")
             print("In the JSON file, set args.model to your GGUF path and args.moe-experts for SSD streaming. Save the file, then run moeshift.")
             return False
         preset = PRESETS[selection]
