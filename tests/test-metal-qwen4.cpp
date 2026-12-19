@@ -1,5 +1,6 @@
 #include "ggml.h"
 #include "ggml-backend.h"
+#include "../src/llama-memory-hybrid-idx.h"
 #include "../ggml/src/ggml-metal/ggml-metal-impl.h"
 
 #include <algorithm>
@@ -15,6 +16,103 @@ struct comparison {
     ggml_tensor * optimized;
     const char * name;
 };
+
+static ggml_tensor * select_blocks(ggml_context * ctx, ggml_tensor * dots, ggml_tensor * cells,
+                                   ggml_tensor * bias, ggml_tensor * mask) {
+    const int64_t blocks = bias->ne[0], nt = bias->ne[1];
+    ggml_tensor * block_inputs[] = {dots, bias};
+    auto * block_scores = ggml_custom_4d(ctx, GGML_TYPE_F32, blocks, nt, 1, 1, block_inputs, 2, nullptr, 1, nullptr);
+    block_scores->op_params[GGML_MOE_PIPELINE_PARAM] = GGML_QWEN4_BLOCK_SCORE;
+    ggml_tensor * select_inputs[] = {block_scores, cells, mask};
+    auto * block_selected = ggml_custom_4d(ctx, GGML_TYPE_I32, 2051, nt, 1, 1, select_inputs, 3, nullptr, 1, nullptr);
+    block_selected->op_params[GGML_MOE_PIPELINE_PARAM] = GGML_QWEN4_BLOCK_SELECT;
+    return block_selected;
+}
+
+// Reuse the same one-query graph while the last block fills. Compare its
+// FP32 keys and exact selected cells with a complete rebuild at every step.
+static void test_qsa_append(ggml_backend_t backend) {
+    constexpr int width = 8448, blocks = width/4, dim = 128;
+    auto * ctx = ggml_init({4*1024*1024, nullptr, true});
+    auto * graph = ggml_new_graph(ctx);
+    auto * raw = ggml_new_tensor_2d(ctx, GGML_TYPE_Q8_0, dim, width);
+    auto * cache = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, dim, blocks);
+    auto * query = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, dim, 4);
+    auto * cells = ggml_new_tensor_1d(ctx, GGML_TYPE_I32, width);
+    auto * mask = ggml_new_tensor_1d(ctx, GGML_TYPE_F16, width);
+    auto * bias = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, blocks);
+    auto * rows = ggml_new_tensor_1d(ctx, GGML_TYPE_I64, 1);
+    auto * members = ggml_new_tensor_1d(ctx, GGML_TYPE_I32, 4);
+    auto * pos = ggml_new_tensor_1d(ctx, GGML_TYPE_I32, 4);
+    auto * all = ggml_new_tensor_1d(ctx, GGML_TYPE_I32, width);
+    auto * positions = ggml_new_tensor_1d(ctx, GGML_TYPE_I32, width);
+    auto pool = [&](ggml_tensor * ids, ggml_tensor * p) {
+        const int n = ids->ne[0]/4;
+        ggml_tensor * inputs[] = {raw, ids};
+        auto * k = ggml_custom_4d(ctx, GGML_TYPE_F32, dim, n, 1, 1, inputs, 2, nullptr, 1, nullptr);
+        k->op_params[GGML_MOE_PIPELINE_PARAM] = GGML_QWEN4_POOL4;
+        k = ggml_rms_norm(ctx, ggml_reshape_3d(ctx, k, dim, 1, n), 1e-6f);
+        int sections[] = {16, 24, 24, 0};
+        k = ggml_rope_multi(ctx, k, p, nullptr, dim, sections, GGML_ROPE_TYPE_IMROPE, 131072, 10000, 1, 0, 1, 32, 1);
+        return ggml_reshape_2d(ctx, k, dim, n);
+    };
+    auto * rebuilt = pool(all, positions);
+    auto * updated = ggml_set_rows(ctx, cache, pool(members, pos), rows);
+    ggml_tensor * inputs[] = {ggml_mul_mat(ctx, rebuilt, query), cells, bias, mask};
+    auto * scores = ggml_custom_4d(ctx, GGML_TYPE_F32, width, 1, 1, 1, inputs, 4, nullptr, 1, nullptr);
+    scores->op_params[GGML_MOE_PIPELINE_PARAM] = GGML_QWEN4_QSA4;
+    auto * expected = ggml_top_k(ctx, scores, 2051);
+    expected->op_params[GGML_MOE_PIPELINE_PARAM] = GGML_QWEN4_QSA4;
+    auto * actual = select_blocks(ctx, ggml_mul_mat(ctx, updated, query), cells, bias, mask);
+    ggml_build_forward_expand(graph, expected);
+    ggml_build_forward_expand(graph, actual);
+    auto * buffer = ggml_backend_alloc_ctx_tensors(ctx, backend);
+    if (!buffer) throw std::runtime_error("QSA allocation failed");
+    std::mt19937 rng(17);
+    std::vector<float> data(dim*width);
+    for (float & f : data) f = std::uniform_real_distribution<float>(-1, 1)(rng);
+    ggml_quantize_chunk(raw->type, data.data(), raw->data, 0, width, dim, nullptr);
+    ggml_backend_tensor_set(query, data.data(), 0, ggml_nbytes(query));
+    for (int i = 0; i < width; ++i) ((int32_t *) positions->data)[i] = 4*(i%blocks);
+    llama_kv_cells layout;
+    layout.resize(width);
+    for (int i = 0; i < width-4; ++i) layout.pos_set(i, i);
+    for (int end = width-3; end <= width; ++end) {
+        llama_pos q = end-1;
+        llama_ubatch batch{};
+        batch.pos = &q;
+        batch.n_tokens = 1;
+        layout.pos_set(q, q);
+        auto update = llama_qsa_update::prepare(layout, batch, q);
+        if (update.first != blocks-1 || update.count != 1) throw std::runtime_error("wrong QSA update");
+        update.set_input(cells, members, pos, bias, rows, batch);
+        for (int i = 0; i < width; ++i) {
+            if (((int32_t *) cells->data)[i] != (i < end ? i/4 : 0) ||
+                    ((float *) bias->data)[i/4] != (i/4 < end/4 ? 0.0f : 1e9f)) {
+                throw std::runtime_error("QSA tail mask mismatch");
+            }
+            ((int32_t *) all->data)[i] = i < end ? i : 0;
+            ((ggml_fp16_t *) mask->data)[i] = ggml_fp32_to_fp16(i < end ? 0 : -INFINITY);
+        }
+        if (end == width-3) {
+            auto * init = ggml_new_graph(ctx);
+            ggml_build_forward_expand(init, rebuilt);
+            if (ggml_backend_graph_compute(backend, init) != GGML_STATUS_SUCCESS) throw std::runtime_error("QSA init failed");
+            ggml_backend_tensor_copy(rebuilt, cache);
+            ggml_backend_tensor_memset(cache, 0, (blocks-1)*cache->nb[1], cache->nb[1]);
+        }
+        if (end == width) ggml_backend_tensor_memset(query, 0, 0, ggml_nbytes(query)); // all scores tied
+        if (ggml_backend_graph_compute(backend, graph) != GGML_STATUS_SUCCESS) throw std::runtime_error("QSA append failed");
+        if (std::memcmp(rebuilt->data, cache->data, ggml_nbytes(cache))) throw std::runtime_error("QSA key mismatch");
+        for (auto * top : {expected, actual}) {
+            auto * ids = (int32_t *) top->data;
+            std::sort(ids, ids + top->ne[0]);
+        }
+        if (std::memcmp(expected->data, actual->data, ggml_nbytes(actual))) throw std::runtime_error("QSA append selection mismatch");
+    }
+    ggml_backend_buffer_free(buffer);
+    ggml_free(ctx);
+}
 
 static bool test_qwen4(ggml_backend_t backend, int width) {
     auto * ctx = ggml_init({4*1024*1024, nullptr, true});
@@ -51,12 +149,7 @@ static bool test_qwen4(ggml_backend_t backend, int width) {
     selected->op_params[GGML_MOE_PIPELINE_PARAM] = GGML_QWEN4_QSA4;
     compare(top, selected, "top_k_set");
 
-    ggml_tensor * block_inputs[] = {dots, bias};
-    auto * block_scores = ggml_custom_4d(ctx, GGML_TYPE_F32, blocks, nt, 1, 1, block_inputs, 2, nullptr, 1, nullptr);
-    block_scores->op_params[GGML_MOE_PIPELINE_PARAM] = GGML_QWEN4_BLOCK_SCORE;
-    ggml_tensor * select_inputs[] = {block_scores, cells, mask};
-    auto * block_selected = ggml_custom_4d(ctx, GGML_TYPE_I32, 2051, nt, 1, 1, select_inputs, 3, nullptr, 1, nullptr);
-    block_selected->op_params[GGML_MOE_PIPELINE_PARAM] = GGML_QWEN4_BLOCK_SELECT;
+    auto * block_selected = select_blocks(ctx, dots, cells, bias, mask);
     compare(selected, block_selected, "block_top_k_set");
 
     auto * x = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, 8192, nt);
@@ -366,6 +459,7 @@ int main() {
     ggml_backend_load_all();
     auto backend = ggml_backend_init_by_name("MTL0", nullptr);
     if (!backend) throw std::runtime_error("Metal is required");
+    test_qsa_append(backend);
     bool ok = true;
     for (int width : {3072, 4352, 6144, 12544, 65536, 67584, 78848, 131072}) ok &= test_qwen4(backend, width);
     for (auto type : {GGML_TYPE_Q4_K, GGML_TYPE_Q5_K, GGML_TYPE_Q6_K, GGML_TYPE_IQ4_XS, GGML_TYPE_Q8_0}) {

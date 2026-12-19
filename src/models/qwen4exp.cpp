@@ -891,7 +891,10 @@ ggml_tensor * llama_model_qwen4exp::graph::build_qsa_top_k(
             n_stream == 1 && blk_bias && kq_mask->type == GGML_TYPE_F16 && ggml_is_contiguous(kq_mask);
     // The reference returns indexer_top_k + compress_ratio - 1: whole blocks plus the tail.
     const int64_t width = std::min<int64_t>(n_kv, (int64_t) hparams.indexer_top_k + r - 1);
-    if (fused && width == 2051 && n_kv >= 3072 && n_tps >= 256 && cparams.offload_kqv &&
+    // Long single-query sorts spend most of their time merging 1024-cell runs.
+    // Use the same exact block cutoff as prefill once the sort spans eight runs.
+    const bool block_decode = n_update && use_35b_decode() && n_kv >= 8192;
+    if (fused && width == 2051 && n_kv >= 3072 && (n_tps >= 256 || block_decode) && cparams.offload_kqv &&
             std::strcmp(ggml_backend_reg_name(ggml_backend_dev_backend_reg(model.dev_layer(il))), "MTL") == 0) {
         ggml_tensor * score_inputs[] = { score, inp->bias };
         ggml_tensor * blocks = ggml_custom_4d(ctx0, GGML_TYPE_F32, n_blocks, n_tps, 1, 1,

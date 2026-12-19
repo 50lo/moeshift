@@ -78,11 +78,21 @@ across the eight query heads of each KV head. It skips groups of eight
 fully masked cells and retains the original 64-cell softmax steps.
 The persistent K and V formats still come from the JSON configuration.
 
-The packed Qwen4-35B-A3B Metal path can rank four-token block scores directly
-for text batches of at least 256 tokens. The histogram counts all cells that
-share a score and uses individual scores for mixed groups. It keeps the
-original order of 1,024-cell runs when the cutoff splits a tie, including
-partially visible blocks and permuted cache positions.
+On the streamed Qwen4-35B-A3B Metal path, a single sequence with Q8_0 keys,
+MTP off and a window up to 131,072 tokens can cache the FP32 indexer keys
+after four-token pooling, RMS normalization and RoPE. With ten indexed layers
+this costs 160 MiB at 128K. Each contiguous append refreshes the open block
+and any new blocks. Removing a suffix trims the valid prefix. Restoring a
+checkpoint or changing the slot mapping invalidates the derived keys. The
+raw indexer cache remains the source for rebuilding them. Holes, permuted
+slots and repeated positions use the general mapping path.
+
+Metal can rank four-token block scores directly for batches of at least
+256 tokens and for single-token decode with the indexer cache active and
+at least 8,192 padded KV cells. The histogram counts all cells that share
+a score and uses individual scores for mixed groups. It keeps the original
+order of 1,024-cell runs when the cutoff splits a tie, including partially
+visible blocks and permuted cache positions.
 
 For the matching tiled grouped-query kernel, the selected visible cells use
 one bit per cache position. This replaces the dense attention mask built from
