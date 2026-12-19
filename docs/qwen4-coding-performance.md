@@ -140,12 +140,6 @@ context growth, recurrent reset, indexer keys and tokenizers. Synthetic
 CPU and Metal checks passed for Llama, Qwen3 MoE and Mamba. Both baseline
 and tuned builds logged smaller-than-expected compute buffers at shutdown.
 
-For the next session, measure prefill and decode separately. Hold the
-checkpoint policy fixed and vary one cache setting at a time. Compare
-different edit positions, multi-turn tool calls and long generated patches.
-Profile GPU time and waits for missing experts before changing more kernels.
-Keep results within the fork.
-
 ## 128K sparse-attention prototype
 
 On the same M1 Pro, each Release Metal build processed a 127,051-token
@@ -173,3 +167,77 @@ Cold and warm reply hashes matched across all four builds. The Metal
 test compared selected cell sets and required bit-identical attention
 outputs up to 131,072 cache cells. The combined result is still above
 the 235 s cold prefill target and below the 33.55 tok/s decode target.
+
+## Coding-agent probes
+
+- On a two-read Pi fixture, requesting 180-line ranges cut tool-round
+  prefill from 54.1 s to 19.8 s. Both runs reached the same correct answer.
+- At 6K input tokens, 60 to 120 protected slots raised mean decode from
+  27.67 to 28.79 tok/s across two runs per setting. At 144 slots it was
+  28.77 tok/s. Enabling two lookahead reads at 120 slots yielded 27.81 tok/s.
+
+## Single-token decode
+
+With the same 128K configuration, caching four-token indexer keys and using
+the existing block selector for long single-query rows raised decode from
+**17.72 to 23.27 tok/s** on the fixed 127,051-token prompt. This was one
+512-token generation per build on a fresh worker. Prefill varied by several
+seconds and showed no clear improvement. Both targets remain unmet.
+
+| Build | Cold prefill | Decode | Warm append prefill | Peak physical footprint |
+|---|---:|---:|---:|---:|
+| Fresh baseline at `4dc7553` | 379.29 s | 17.72 tok/s | 2.84 s | 5.59 GB |
+| Indexer cache | 376.14 s | 20.37 tok/s | 2.82 s | 5.77 GB |
+| Cache and block selector | 381.86 s | 23.27 tok/s | 2.85 s | 5.78 GB |
+
+All three runs reused 127,035 tokens and processed 550 for the append.
+Replaying the identical append reused 127,565 and processed 20. The cold
+reply and both warm replies matched their respective baseline SHA-256
+hashes. All builds logged smaller compute buffers than expected at shutdown.
+
+### Warm continuations
+
+Each prompt used the same long benchmark text and ended with the same
+instructions. The shorter prompts prepended a partial copy to one or ten
+full copies. After the initial 512-token reply, the user asked for a detailed
+reproducibility checklist. Each pair below shows server milliseconds per
+generated token for the append and its replay, 256 tokens each. Occupancy
+includes the cached prefix and new input before generation. Peak GB sums
+the router and worker lifetime peak physical footprints in decimal units.
+
+| Occupied tokens | Baseline ms/token | Cache and selector ms/token | Peak GB before / after |
+|---:|---:|---:|---:|
+| 8,362 | 37.53 / 37.35 | 36.62 / 36.74 | 4.14 / 4.31 |
+| 64,151 | 46.00 / 44.87 | 38.58 / 39.20 | 4.80 / 4.92 |
+| 127,585 | 58.42 / 56.23 | 43.07 / 42.50 | 5.59 / 5.78 |
+
+For each size, the cold and warm replies matched between builds. The 8K
+difference is small enough that more runs would be needed to establish a
+speedup there.
+
+### Baseline profile
+
+Median milliseconds per generated token on a separate replay of the same
+continuation, with the 128K window held fixed throughout.
+
+| Occupied tokens | Pool, norm and RoPE | Score and expand | Top-k | Flash attention | Expert compute | Exposed reader wait |
+|---:|---:|---:|---:|---:|---:|---:|
+| 8,362 | 0.59 | 0.15 | 1.16 | 1.50 | 10.18 | 0.83 |
+| 64,151 | 3.20 | 0.43 | 4.86 | 1.61 | 10.09 | 0.83 |
+| 127,585 | 6.31 | 0.97 | 9.69 | 1.89 | 9.91 | 1.09 |
+
+Temporary Metal timestamp probes measured 61 steps per length. Pooling
+includes interleaved query normalization and rotation. Expert compute
+includes resident and late projections and the interleaved shared work.
+Separating encoders changes scheduling, so these estimates cannot be added
+to reconstruct wall time. For 186 other steps per length, the original
+encoders stayed intact. Each layer contributed only the time from the end
+of ready GPU work to demand-read completion if the reader finished later.
+This estimates the unhidden part of reader latency. Throughput measurements
+excluded the profiled replay.
+
+Pooling and sorting accounted for most of the increase with context length.
+The [indexer cache](les/adaptive-prefill.md#qwen4-35b-a3b-on-apple-silicon)
+retains the FP32 result after RoPE. The single-query Metal test compared
+those keys bit for bit and checked all 2,051 selected cells against a full
+rebuild and sort, including partial tails and an all-tied cutoff.
