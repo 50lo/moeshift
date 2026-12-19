@@ -145,3 +145,31 @@ checkpoint policy fixed and vary one cache setting at a time. Compare
 different edit positions, multi-turn tool calls and long generated patches.
 Profile GPU time and waits for missing experts before changing more kernels.
 Keep results within the fork.
+
+## 128K sparse-attention prototype
+
+On the same M1 Pro, each Release Metal build processed a 127,051-token
+prompt and generated 512 tokens in a 131,072-token window. The prompt repeats
+the user text from [the long benchmark](../benchmarks/long.json) 21 times.
+The temporary configuration used 60 protected slots, pipeline mode 2, one
+checkpoint, Q8_0 KV, 3,072-token batches and zero lookahead reads. Each row
+is one run on a fresh worker after a short warmup.
+
+| Build | Cold prefill | Decode | Warm append prefill | Peak physical footprint |
+|---|---:|---:|---:|---:|
+| Baseline at `9de8e77` | 466.99 s | 17.53 tok/s | 2.99 s | 5.65 GB |
+| Metal polling change | 463.40 s | 17.60 tok/s | 2.98 s | 5.62 GB |
+| Block-level sparse attention | 377.37 s | 17.82 tok/s | 2.83 s | 5.61 GB |
+| Combined | 377.15 s | 17.94 tok/s | 2.81 s | 5.58 GB |
+
+The [block selector and compact attention mask](les/adaptive-prefill.md)
+account for nearly all of the 89.84 s prefill reduction. The Metal handoff
+reads the timeout clock every 64 unsuccessful mailbox polls and preserves
+the existing routing and completion checks. Its decode difference in
+isolation was 0.35% in this run.
+
+On the warm append, every build reused 127,035 tokens and processed 550.
+Cold and warm reply hashes matched across all four builds. The Metal
+test compared selected cell sets and required bit-identical attention
+outputs up to 131,072 cache cells. The combined result is still above
+the 235 s cold prefill target and below the 33.55 tok/s decode target.
