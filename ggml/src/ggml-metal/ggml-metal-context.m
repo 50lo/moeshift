@@ -574,13 +574,16 @@ static enum ggml_status decode_layers(ggml_metal_t ctx, struct ggml_cgraph * gf,
                 slots.buffer = NULL;
                 slots.data = words + QWEN4_ROUTER_WORDS;
             }
+            // Check the deadline in groups of unsuccessful polls. A host
+            // clock read per mailbox load delays observation of new IDs.
+            unsigned int polls = 0;
             for (int j = 0; j < (int) count;) {
                 uint32_t word = __atomic_load_n(words + j, __ATOMIC_ACQUIRE);
                 if ((word & ~255u) == args[1]) {
                     ids[j++] = word & 255;
                     continue;
                 }
-                if (ggml_time_us() - start > 3000) {
+                if ((++polls % 64) == 0 && ggml_time_us() - start > 3000) {
                     [prev waitUntilCompleted];
                     if (prev.status != MTLCommandBufferStatusCompleted ||
                             (__atomic_load_n(words + j, __ATOMIC_ACQUIRE) & ~255u) != args[1]) {
