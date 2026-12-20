@@ -597,12 +597,11 @@ selected cells and reply hashes for changes intended to preserve results.
    themselves at each context length.
    [Metal selector dispatch](../ggml/src/ggml-metal/ggml-metal-ops.cpp#L450)
 
-4. **Attribute the gaps between Metal passes.** The recurrent-projection
-   profile below found 4.3–4.9 ms per token between passes. Group those
-   gaps by layer and expert residency, then identify time exposed by
-   command submission, synchronization and demand reads. If raw logits
-   readback is material, test the existing backend sampler for eligible
-   requests. [Sampling and logits readback](../src/llama-context.cpp#L2098)
+4. **Measure GPU keepalive's effect on inference handoffs.** The
+   [inter-pass profile](#metal-inter-pass-gaps-on-the-m1-pro) places most
+   post-ready delay between GPU submission and execution. Compare
+   keepalive on and off with the same coding replay, including
+   first-token latency after idle.
 
 5. **Follow up on the protected-slot sweep.** Try mode 1 separately if
    the profile points to prompt staging, measuring
@@ -685,6 +684,51 @@ and substantially slowed the run. In that instrumented comparison the
 fused gate reduced its stage from 0.54 to 0.14 ms/token, and the recurrent
 state update stayed around 0.65 ms/token. Use the probe-free comparison for
 the combined speedup and the fine trace to locate work.
+
+### Metal inter-pass gaps on the M1 Pro
+
+At `4c659e6`, the 32 GB M1 Pro used the recurrent projection optimization,
+120 protected slots, pipeline mode 2, zero lookahead reads and GPU keepalive.
+The matched 5,551-token coding replay generated 256 tokens per turn and
+reused the full live prefix for both follow-ups. Timestamps sampled the
+original Metal compute-pass boundaries. The counter-probed replay stayed
+within the throughput range of the two Release controls, and replies
+and token counts matched.
+
+| Gap, mean ms per token | Early | Settled |
+|---|---:|---:|
+| Next buffer submitted and ready, awaiting GPU execution | 2.136 | 1.869 |
+| Transition between passes in the same command buffer | 1.743 | 1.757 |
+| Demand ticket awaiting signal after submit | 1.195 | 1.136 |
+| All inter-pass gaps | **5.106** | **4.766** |
+
+The first two intervals account for about three quarters of the gap.
+Transitions into router publication account for about 1.35 ms/token
+within the same-buffer interval. Exposed host encoding and commit calls
+together account for at most about 0.03 ms/token. About 0.18 ms elapsed
+from the final compute pass to synchronization return. The demand-ticket
+interval includes reader scheduling and publication. Physical SSD
+service time remains unresolved. Partial-hit layers contributed
+3.21 ms/token early and 2.75 ms/token settled across all gap categories.
+All-resident layers still contributed 1.79 and 2.02 ms/token. A single
+43,855-token replay pair showed the same ranking.
+
+A follow-up Metal System Trace joined the inference and keepalive queues
+over 7,440 handoffs. Of the recorded post-ready interval, **81–84%**
+fell after the driver submission marker and before inference executed.
+All-resident handoffs had zero shared-event waits. Keepalive overlapped
+**83–84%** of the post-ready interval, and inference often began while
+keepalive was still executing. Keepalive's causal contribution is
+unmeasured. Instruments increased decode time by about 3.06 ms/token
+relative to its adjacent control, and the system started using swap
+during recording. Use the lighter trace for the absolute gap budget
+and the system trace to locate the delay on the timeline.
+
+First run repeated probe-free A/Bs with `env.LLAMA_GPU_KEEPALIVE` set to
+`1` and `0`. Measure follow-up decode and first-token latency after idle.
+If disabling keepalive speeds decode, test suspending or pacing it during
+inference. If the effect is negligible, test combining passes around
+router publication while preserving the required synchronization.
 
 ### Research references
 
