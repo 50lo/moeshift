@@ -54,7 +54,7 @@ def fake_server():
                            predicted_ms=1000 * calls, predicted_per_second=512 / calls)
             if config.get('mode') == 'early-stop':
                 timings['predicted_n'] = 64
-            if config.get('mode') == 'cached':
+            if config.get('mode') == 'cached' or (config.get('mode') == 'turns' and calls > 1):
                 timings['cache_n'] = 5
             if config.get('mode') == 'invalid':
                 timings['predicted_per_second'] = None
@@ -166,6 +166,86 @@ class BenchmarkTest(unittest.TestCase):
         request = [e['request'] for e in self.read_events() if 'request' in e][-1]
         self.assertEqual(request['messages'], [dict(message, content='\n\n'.join([message['content']] * 4))])
         self.assertFalse(request['cache_prompt'])
+
+    @unittest.skipUnless(sys.platform == 'darwin', 'macOS process accounting')
+    def test_qwen4_128k(self):
+        model = {'args': {'model': str(self.directory / 'model.gguf'), 'moe-experts': str(self.directory),
+                          'ctx-size': 131072, 'cache-type-k': 'q8_0'},
+                 'env': {'LLAMA_MOE_PROTECTED_SLOTS': 60, 'PRIVATE': str(self.directory)}}
+        log = self.directory / 'logs/server.log'
+        command = [sys.executable, str(ROOT / 'benchmarks/qwen4-128k.py'), '--binary', str(self.binary),
+                   '--config', str(self.config), '--output', str(self.output), '--server-log', str(log)]
+        for mode, arguments in (('ok', ['--copies', '2']), ('ok', []), ('cached', ['--prompt-tokens', '60'])):
+            with self.subTest(mode=mode, arguments=arguments):
+                self.config.write_text(json.dumps({'events': str(self.events), 'worker': True, 'mode': mode,
+                                                   'port': self.port, 'models': {'test-qwen4': model}}))
+                result = subprocess.run(command + arguments, capture_output=True, text=True, timeout=20)
+                self.assertIn('stopped', self.read_events()[-1])
+                if not arguments or mode != 'ok':
+                    # The fake server reports 60 prompt tokens, not the 127,051 of the default prompt.
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn('uncached prompt tokens', result.stderr)
+                    self.assertFalse(self.output.exists())
+                    continue
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(log.read_text(), 'worker ready\n')
+                text = self.output.read_text()
+                self.assertEqual(result.stdout, text)
+                self.assertNotIn('private-user', text)
+                self.assertNotIn(str(self.directory), text)
+                report = json.loads(text)
+                self.assertEqual(report['config_args'], {'ctx-size': 131072, 'cache-type-k': 'q8_0'})
+                self.assertEqual(report['config_env'], {'LLAMA_MOE_PROTECTED_SLOTS': 60})
+                self.assertEqual((report['context_window'], report['model']), (131072, 'test-qwen4'))
+                self.assertEqual(report['timings']['predicted_per_second'], 512)
+                self.assertEqual(report['response_sha256'], hashlib.sha256(b'private-user').hexdigest())
+                self.assertEqual(set(report['process_memory']), {'router', 'worker'})
+                self.assertEqual(report['sum_lifetime_peak_footprints_bytes'],
+                                 sum(p['peak'] for p in report['process_memory'].values()))
+                self.assertGreater(report['peak_sampled_physical_footprint_bytes'], 0)
+                self.assertIsInstance(report['dirty'], bool)
+                expected = json.loads((ROOT / 'benchmarks/long.json').read_text())
+                expected['model'] = 'test-qwen4'
+                expected['messages'][0]['content'] = '\n\n'.join([expected['messages'][0]['content']] * 2)
+                self.assertEqual([e['request'] for e in self.read_events() if 'request' in e], [expected])
+                self.output.unlink()
+
+    def test_qwen4_128k_follow_ups(self):
+        model = {'args': {'model': str(self.directory / 'model.gguf'), 'ctx-size': 131072}}
+        command = [sys.executable, str(ROOT / 'benchmarks/qwen4-128k.py'), '--binary', str(self.binary),
+                   '--config', str(self.config), '--output', str(self.output),
+                   '--server-log', str(self.directory / 'server.log'), '--copies', '2',
+                   '--follow-ups', '2', '--follow-up-tokens', '512']
+        for mode in ('ok', 'turns'):
+            with self.subTest(mode=mode):
+                self.events.unlink(missing_ok=True)
+                self.config.write_text(json.dumps({'events': str(self.events), 'worker': True, 'mode': mode,
+                                                   'port': self.port, 'models': {'test-qwen4': model}}))
+                result = subprocess.run(command, capture_output=True, text=True, timeout=20)
+                self.assertIn('stopped', self.read_events()[-1])
+                if mode == 'ok':
+                    # The fake server reports no cached prefix on later turns.
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn('cached prefix', result.stderr)
+                    self.assertFalse(self.output.exists())
+                    continue
+                self.assertEqual(result.returncode, 0, result.stderr)
+                text = self.output.read_text()
+                self.assertNotIn('private-user', text)
+                report = json.loads(text)
+                self.assertEqual(report['timings']['cache_n'], 0)
+                self.assertEqual([turn['timings']['cache_n'] for turn in report['follow_ups']], [5, 5])
+                self.assertEqual([turn['timings']['prompt_ms'] for turn in report['follow_ups']], [200, 300])
+                for turn in report['follow_ups']:
+                    self.assertEqual(set(turn), {'timings', 'finish_reason', 'response_sha256'})
+                    self.assertEqual(turn['response_sha256'], hashlib.sha256(b'private-user').hexdigest())
+                requests = [e['request'] for e in self.read_events() if 'request' in e]
+                self.assertEqual([len(r['messages']) for r in requests], [1, 3, 5])
+                self.assertTrue(all(r['cache_prompt'] for r in requests))
+                self.assertEqual([r['messages'][-2]['content'] for r in requests[1:]], ['private-user'] * 2)
+                first = json.loads((ROOT / 'benchmarks/long.json').read_text())['messages'][0]['content']
+                self.assertEqual(requests[2]['messages'][-1]['content'],
+                                 'Check this excerpt against your checklist:\n\n' + first[:6000])
 
     def test_sequence_medians_and_privacy(self):
         result = self.run_benchmark()

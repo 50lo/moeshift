@@ -2,7 +2,6 @@
 """Measure Qwen4 on one fresh macOS worker, including peak physical footprint."""
 
 import argparse
-import ctypes
 import hashlib
 import http.client
 import json
@@ -11,26 +10,21 @@ import statistics
 import sys
 
 from run import PAYLOADS, request, server
+from rusage import child_pids, memory
 
 
 def peak_bytes(router):
     # The router starts its only worker lazily. Read its lifetime high-water mark
     # after generation so even short allocation spikes during startup are counted.
-    lib = ctypes.CDLL('/usr/lib/libproc.dylib', use_errno=True)
-    children = (ctypes.c_int * 8)()
-    if lib.proc_listchildpids(router.pid, children, ctypes.sizeof(children)) <= 0:
+    pids = child_pids(router.pid)
+    if not pids:
         raise RuntimeError('No worker found')
-    pids = [pid for pid in children if pid > 0]
     if len(pids) != 1 or router.poll() is not None:
         raise RuntimeError('Expected one live worker')
-    # sys/resource.h, rusage_info_v4 contains a 16-byte UUID and 35 uint64_t
-    # fields. ri_lifetime_max_phys_footprint is at byte offset 240.
-    usage = (ctypes.c_uint64 * 37)()
-    if lib.proc_pid_rusage(pids[0], 4, ctypes.byref(usage)) != 0:
-        raise OSError(ctypes.get_errno(), 'proc_pid_rusage failed')
-    if not usage[30] or usage[30] < usage[9]:
+    usage = memory(pids[0])
+    if not usage['peak'] or usage['peak'] < usage['physical']:
         raise RuntimeError('Invalid peak physical footprint')
-    return usage[30]
+    return usage['peak']
 
 
 def measure(args, router, payload):

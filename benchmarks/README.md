@@ -117,6 +117,60 @@ between successive elapsed times around 61,440, 64,512, 67,584 and 70,656
 tokens. Exclude the shorter final batch from comparisons of equal work.
 Keep this stress test separate from the fixed community benchmark.
 
+## Qwen4 128K measurement
+
+`qwen4-128k.py` measures cold prefill, decode and memory separately for one
+request that fills a 131,072-token window. It starts the given binary with an
+existing configuration, repeats the user text of [long.json](long.json) 21
+times (127,051 prompt tokens with the Qwen4 template) and generates 512
+tokens with prompt caching off. Stop any other MoEShift instance and keep the
+machine quiet. The run takes about 17 minutes on a 16 GB M1.
+
+```sh
+python3 benchmarks/qwen4-128k.py --binary ./build/bin/moeshift \
+  --config /path/to/config.json \
+  --output benchmarks/results/qwen4-128k-<machine>-<commit>.json
+```
+
+The configuration needs `args.ctx-size` 131072 and a `timeout` that covers
+the prefill. The port comes from the configuration unless `--port` is set.
+The runner fails without a report unless the server processed all 127,051
+tokens uncached and generated exactly 512.
+
+The report keeps the server's `usage` and `timings`, client wall time, the
+reply SHA-256, and per-process memory from macOS `proc_pid_rusage` for the
+router and its worker. `sum_lifetime_peak_footprints_bytes` adds both lifetime
+peak physical footprints. The two `peak_sampled_*` fields are maxima of the
+combined footprint and resident size, sampled every 100 ms. It also records
+the machine, installed RAM, macOS version, commit, binary SHA-256, system
+swap before and after, and the model's `args` and `env` without file paths.
+`dirty` reports uncommitted changes outside `benchmarks/`, `docs/` and
+`tests/` at the start of the run. It describes the checkout, so rebuild
+before measuring. Existing reports are never overwritten.
+
+Server output goes to `build/bench/server.log` (`--server-log`). It can
+contain private paths, so keep it out of the tracked tree. Results for this
+fork are under [results](results/). For shorter contexts use `--copies N`
+and optionally `--max-tokens` and `--prompt-tokens`. Only the default 21
+copies check the prompt token count.
+
+`--follow-ups N` continues the conversation on the same worker for N more
+turns: a short question, a 6,000-character paste from the long prompt, and
+another short question, repeated in that order. Each turn generates
+`--follow-up-tokens` tokens (default 128). The report adds a `follow_ups`
+list with the server timings and reply SHA-256 of each turn. This mode sends
+every request with prompt caching on, because the server only keeps its
+checkpoint then. The first turn then ends with a separate 16-token batch,
+so compare its timings only with other `--follow-ups` runs. The runner fails
+unless every later turn reused a cached prefix and generated the requested
+number of tokens.
+
+```sh
+python3 benchmarks/qwen4-128k.py --binary ./build/bin/moeshift \
+  --config /path/to/config.json --copies 1 --max-tokens 256 --follow-ups 5 \
+  --output benchmarks/results/qwen4-turns-<machine>-<commit>.json
+```
+
 ## Fixed requests and measurements
 
 Both curl examples and the runner read the exact same saved payloads:

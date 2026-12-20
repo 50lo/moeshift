@@ -35,7 +35,7 @@ def request(port, path, payload=None, timeout=600):
 
 
 @contextmanager
-def server(args, *, stdout=None):
+def server(args, *, stdout=None, stderr=None):
     # Refuse an existing listener before starting or sending any HTTP request.
     with socket.socket() as sock:
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -44,7 +44,7 @@ def server(args, *, stdout=None):
     if args.config:
         command += ['--config', args.config]
     command += ['--port', str(args.port)]
-    process = subprocess.Popen(command, start_new_session=True, stdout=stdout)
+    process = subprocess.Popen(command, start_new_session=True, stdout=stdout, stderr=stderr)
     try:
         deadline = time.monotonic() + 60
         while True:
