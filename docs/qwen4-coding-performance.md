@@ -273,3 +273,59 @@ MoEShift's own footprint leaves room on this machine, but the system file
 cache and other applications share the remaining memory. Raising the
 protected slots adds about 47 MB per slot. Check swap after any run that
 changes them.
+
+### Decode profile
+
+Temporary timestamp probes on the baseline, one run per context length,
+show where a generated token goes once the first 200 tokens have filled the
+decode windows.
+
+| Prompt tokens | Per token | GPU busy | Host between tokens |
+|---:|---:|---:|---:|
+| 6,071 | about 64.5 ms | 58 ms | 1.0 ms |
+| 127,051 | about 71.4 ms | 64 ms | 2.1 to 2.4 ms |
+
+- A token reads about 2.24 GB of weights: 0.46 GB of attention projections,
+  the 0.42 GB Q6_K output matrix, 0.39 GB of routed experts, 0.36 GB of
+  hyper-connection projections and smaller tensors. The large projections
+  reach 53 to 61 GB/s when measured alone, so memory bandwidth sets most
+  of the GPU time on this chip.
+- Two consecutive command buffers leave the GPU idle for 35 to 45 µs however
+  they are submitted. With one buffer per layer that is about 1.5 ms per
+  token, the most that merging layers into fewer buffers could save.
+- At 128K the graph inputs take about 1.5 ms per token on the host, against
+  0.09 ms for building the graph.
+- The first tokens of a reply are slow because every window starts empty.
+  The first 64 tokens at 128K needed 3,724 expert reads, most of them from
+  the SSD at 1.4 to 3.4 ms, and took 101 ms per token. In steady state with
+  60 protected slots, 74% of the reads are copies from the file cache at
+  0.16 to 0.25 ms. Over a 512-token reply the cold start costs about 2.8 s
+  of 39.5 s.
+
+### Skip the missing phase of a resident layer
+
+With a hit table and one row, the decode encoder now waits for the slot list
+before it encodes the rest of a layer. When Metal resolved all eight experts
+itself, the layer has no demand read to wait for, skips the missing-phase
+projections and activation, and the reduction reads zeros from a fixed
+region. A layer with a missing expert runs as before.
+
+| Build | Protected slots | Cold prefill | Decode | Peak physical footprint | Swap after |
+|---|---:|---:|---:|---:|---:|
+| `3a978ae`, run 1 | 60 | 811.16 s | 12.98 tok/s | 5.66 GB | 0 |
+| `3a978ae`, run 2 | 60 | 791.82 s | 12.84 tok/s | 5.66 GB | 0 |
+| Resident skip, run 1 | 60 | 789.20 s | 12.97 tok/s | 5.66 GB | 0 |
+| Resident skip, run 2 | 60 | 787.96 s | 12.98 tok/s | 5.66 GB | 0 |
+| Resident skip | 120 | 789.00 s | 13.30 tok/s | 8.41 GB | 0 |
+
+All five replies have the same SHA-256. Whole runs do not separate the
+builds: after the first 200 tokens the server log gives 14.01 and 14.03 tok/s
+with the change against 14.01 and 13.81 without. A temporary switch that
+toggled the change every 64 tokens inside one 128K generation did. With the
+change a token took 1.1 to 2.4 ms less at 60 slots, where 24 to 27 of the
+40 layers were resident, and 0.6 to 2.0 ms less at 120 slots with 33 to 37
+resident layers. That is 1% to 3%, less than the variation between runs.
+
+Doubling the protected slots raised decode by 2.5% in one run and added
+2.75 GB. The gain comes after the cold start: the first 100 tokens ran at
+10.29 tok/s, and the tokens after the first 200 at 14.52 tok/s against 14.02.

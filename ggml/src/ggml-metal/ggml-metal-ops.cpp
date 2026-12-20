@@ -118,6 +118,9 @@ struct ggml_metal_op {
     bool qwen4 = false;
     int rows = 1;
     ggml_metal_buffer_id qwen4_slots = {};
+    // Every expert of the encoded layer was resident, so its missing phase has no work.
+    bool qwen4_resident = false;
+    ggml_metal_buffer_id qwen4_zeros = {};
     bool use_fusion;
     bool use_concurrency;
     bool use_capture;
@@ -165,6 +168,11 @@ void ggml_metal_op_qwen4(ggml_metal_op_t ctx, ggml_metal_buffer_id slots, int ro
     ctx->rows = rows;
     ctx->qwen4 = true;
     ctx->qwen4_slots = slots;
+}
+
+void ggml_metal_op_qwen4_resident(ggml_metal_op_t ctx, ggml_metal_buffer_id zeros) {
+    ctx->qwen4_resident = true;
+    ctx->qwen4_zeros = zeros;
 }
 
 void ggml_metal_op_free(ggml_metal_op_t ctx) {
@@ -271,6 +279,10 @@ static int ggml_metal_op_inkling_fusion(ggml_metal_op_t ctx, int idx) {
     return span;
 }
 
+static bool ggml_metal_op_qwen4_missing(const ggml_tensor * node) {
+    return node && node->op == GGML_OP_MUL_MAT_ID && node->op_params[GGML_MOE_PHASE_PARAM] == GGML_MOE_PHASE_MISSING;
+}
+
 static int ggml_metal_op_encode_impl(ggml_metal_op_t ctx, int idx) {
     struct ggml_tensor * node = ctx->node(idx);
 
@@ -303,6 +315,13 @@ static int ggml_metal_op_encode_impl(ggml_metal_op_t ctx, int idx) {
     }
 
     if ((node->flags & GGML_TENSOR_FLAG_COMPUTE) == 0) {
+        return 1;
+    }
+
+    // The missing phase would only clear its eight output columns. The
+    // reduction reads zeros in their place.
+    if (ctx->qwen4_resident && (ggml_metal_op_qwen4_missing(node) || (node->op == GGML_OP_GLU &&
+            ggml_metal_op_qwen4_missing(node->src[0]) && ggml_metal_op_qwen4_missing(node->src[1])))) {
         return 1;
     }
 
@@ -454,7 +473,8 @@ static int ggml_metal_op_encode_impl(ggml_metal_op_t ctx, int idx) {
                     ggml_metal_encoder_dispatch_threadgroups(ctx->enc, node->ne[2], 2, 1, 32, 4, 1);
                 } else if (kind == GGML_QWEN4_MIX4 || kind == GGML_QWEN4_MOE8) {
                     if (kind == GGML_QWEN4_MOE8 && node->src[2]) {
-                        ggml_metal_encoder_set_buffer(ctx->enc, ggml_metal_get_buffer_id(node->src[2]), 3);
+                        const bool zeros = ctx->qwen4_resident && ggml_metal_op_qwen4_missing(node->src[2]);
+                        ggml_metal_encoder_set_buffer(ctx->enc, zeros ? ctx->qwen4_zeros : ggml_metal_get_buffer_id(node->src[2]), 3);
                     }
                     ggml_metal_encoder_dispatch_threadgroups(ctx->enc, 4, node->ne[1], 1, 128, 1, 1);
                 } else {

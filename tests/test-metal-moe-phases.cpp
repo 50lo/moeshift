@@ -218,6 +218,74 @@ static void test_qwen4_experts(ggml_backend_t backend, ggml_type type, int k, in
     ggml_backend_buffer_free(buffer);
 }
 
+// Once every selected expert is published, the decode encoder skips the
+// missing phase and the reduction reads zeros in its place. The result must
+// not depend on what an earlier step left in the missing-phase output.
+static void test_qwen4_resident(ggml_backend_t backend) {
+    ggml_context_ptr ctx(ggml_init({1024*1024, nullptr, true}));
+    static int32_t published[256];
+    const int32_t * table = published;
+    auto * ids = ggml_new_tensor_2d(ctx.get(), GGML_TYPE_I32, 8, 1);
+    auto * mapped = ggml_map_custom1(ctx.get(), ids,
+        [](ggml_tensor * dst, const ggml_tensor * src, int, int, void *) {
+            for (int j = 0; j < 8; ++j) {
+                const int slot = ((const int32_t *) src->data)[j];
+                ((int32_t *) dst->data)[j] = published[slot] < 0 ? -slot - 1 : slot;
+            }
+        }, 1, nullptr);
+    mapped->op_params[GGML_MOE_SLOT_MARKER_PARAM] = GGML_MOE_SLOT_MARKER;
+    mapped->op_params[GGML_MOE_PIPELINE_PARAM] = GGML_MOE_PIPELINE;
+    mapped->op_params[8] = GGML_QWEN4_HITS;
+    std::memcpy(mapped->op_params + 9, &table, sizeof(table));
+    auto * weights = ggml_new_tensor_3d(ctx.get(), GGML_TYPE_IQ3_S, 512, 2048, 8);
+    auto * input = ggml_new_tensor_3d(ctx.get(), GGML_TYPE_F32, 512, 8, 1);
+    auto * ready = ggml_mul_mat_id(ctx.get(), weights, input, mapped);
+    auto * late = ggml_mul_mat_id(ctx.get(), weights, input, mapped);
+    ready->op_params[GGML_MOE_PHASE_PARAM] = GGML_MOE_PHASE_RESIDENT;
+    late->op_params[GGML_MOE_PHASE_PARAM] = GGML_MOE_PHASE_MISSING;
+    auto * plain = ggml_mul_mat_id(ctx.get(), weights, input, ids);
+    auto * probs = ggml_new_tensor_1d(ctx.get(), GGML_TYPE_F32, 8);
+    ggml_tensor * split[] = {ready, probs, late};
+    ggml_tensor * joined[] = {plain, probs};
+    auto * mix = ggml_custom_4d(ctx.get(), GGML_TYPE_F32, 2048, 1, 1, 1, split, 3, nullptr, 1, nullptr);
+    auto * ref = ggml_custom_4d(ctx.get(), GGML_TYPE_F32, 2048, 1, 1, 1, joined, 2, nullptr, 1, nullptr);
+    auto * graph = ggml_new_graph(ctx.get());
+    for (auto * t : {mix, ref}) {
+        t->op_params[GGML_MOE_PIPELINE_PARAM] = GGML_QWEN4_MOE8;
+        ggml_build_forward_expand(graph, t);
+    }
+    auto buffer = ggml_backend_alloc_ctx_tensors(ctx.get(), backend);
+    std::vector<uint8_t> bytes(ggml_nbytes(weights));
+    uint32_t seed = 42;
+    for (auto & b : bytes) b = (seed = seed*1664525u + 1013904223u) >> 24;
+    for (size_t i = 0; i < bytes.size(); i += ggml_type_size(weights->type)) bytes[i+1] = 0x20;
+    std::vector<float> x(ggml_nelements(input)), got(2048), expected(2048);
+    for (size_t i = 0; i < x.size(); ++i) x[i] = std::sin(i*0.21f);
+    int32_t selected[] = {7, 5, 3, 1, 6, 4, 2, 0};
+    float scores[] = {0.01f, 0.15f, 0.07f, 0.19f, 0.09f, 0.10f, 0.21f, 0.18f};
+    ggml_backend_tensor_set(probs, scores, 0, sizeof(scores));
+    ggml_backend_tensor_set(ids, selected, 0, sizeof(selected));
+    ggml_backend_tensor_set(weights, bytes.data(), 0, bytes.size());
+    ggml_backend_tensor_set(input, x.data(), 0, ggml_nbytes(input));
+    // Start with NaN in the missing-phase output. Steps 0 and 2 publish every
+    // expert, step 1 leaves the odd ones and step 3 all of them unresolved.
+    ggml_backend_tensor_memset(late, 0xff, 0, ggml_nbytes(late));
+    std::vector<uint8_t> before(ggml_nbytes(late)), after(before.size());
+    for (int step = 0; step < 4; ++step) {
+        for (int e = 0; e < 8; ++e) published[e] = step == 3 || (step == 1 && e % 2) ? -1 : e;
+        ggml_backend_tensor_get(late, before.data(), 0, before.size());
+        if (ggml_backend_graph_compute(backend, graph) != GGML_STATUS_SUCCESS)
+            throw std::runtime_error("resident expert computation failed");
+        ggml_backend_tensor_get(mix, got.data(), 0, ggml_nbytes(mix));
+        ggml_backend_tensor_get(ref, expected.data(), 0, ggml_nbytes(ref));
+        ggml_backend_tensor_get(late, after.data(), 0, after.size());
+        if (got != expected) throw std::runtime_error("skipping the missing phase changed the expert sum");
+        if ((step % 2 == 0) != (before == after))
+            throw std::runtime_error("the missing phase ran for a resident layer or was skipped with experts pending");
+    }
+    ggml_backend_buffer_free(buffer);
+}
+
 // Append a single-row router so the preceding nodes use the decode encoder.
 static void add_decode_marker(ggml_context * ctx, ggml_cgraph * graph, ggml_tensor * ids) {
     auto * marker = ggml_map_custom1(ctx, ids,
@@ -390,5 +458,6 @@ int main() {
         test_qwen4_experts(backend, type, 2048, 512);
         test_qwen4_experts(backend, type, 512, 2048);
     }
+    test_qwen4_resident(backend);
     ggml_backend_free(backend);
 }

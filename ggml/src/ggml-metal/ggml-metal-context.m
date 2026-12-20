@@ -445,8 +445,13 @@ bool ggml_metal_cpy_tensor_async(ggml_metal_t ctx_src, ggml_metal_t ctx_dst, con
 }
 
 // Keep published IDs, CPU-mapped slots and GPU-resolved hits in three
-// separate regions, away from graph scratch still in use by Metal.
-enum { QWEN4_ROUTER_WORDS = 64, QWEN4_ROUTER_BYTES = QWEN4_ROUTER_WORDS * sizeof(uint32_t) };
+// separate regions, away from graph scratch still in use by Metal. A fourth
+// region stays zero: it stands in for the output of a skipped missing phase.
+enum {
+    QWEN4_ROUTER_WORDS = 64,
+    QWEN4_ROUTER_BYTES = QWEN4_ROUTER_WORDS * sizeof(uint32_t),
+    QWEN4_ZERO_BYTES   = 8 * 2048 * sizeof(float),
+};
 
 static bool is_decode_map(const struct ggml_tensor * t) {
     return (t->op == GGML_OP_MAP_CUSTOM1 || t->op == GGML_OP_MAP_CUSTOM2) &&
@@ -470,10 +475,11 @@ static int next_missing(struct ggml_cgraph * gf, int from, int end) {
 }
 
 static void encode_ops(ggml_metal_t ctx, struct ggml_cgraph * gf, int first, int end,
-                       id<MTLCommandBuffer> cmd, size_t offset) {
+                       id<MTLCommandBuffer> cmd, size_t offset, bool resident) {
     ggml_metal_op_t ops = ggml_metal_op_init(ctx->dev, cmd, gf, first, end, ctx->use_fusion,
             ctx->use_concurrency, ctx->capture_started, ctx->debug_graph, ctx->debug_fusion);
     ggml_metal_op_qwen4(ops, (struct ggml_metal_buffer_id) { ctx->router, offset }, ctx->decode_rows);
+    if (resident) ggml_metal_op_qwen4_resident(ops, (struct ggml_metal_buffer_id) { ctx->router, 3*QWEN4_ROUTER_BYTES });
     for (int i = 0; i < ggml_metal_op_n_nodes(ops);) {
         const int n = ggml_metal_op_encode(ops, i);
         GGML_ASSERT(n > 0);
@@ -482,19 +488,21 @@ static void encode_ops(ggml_metal_t ctx, struct ggml_cgraph * gf, int first, int
     ggml_metal_op_free(ops);
 }
 
-static id<MTLCommandBuffer> encode_range(ggml_metal_t ctx, struct ggml_cgraph * gf, int first, int end, bool ahead) {
+// With resident set, the GPU already resolved every expert of the first layer
+// in the range: it has no demand read to wait for and no missing phase to run.
+static id<MTLCommandBuffer> encode_range(ggml_metal_t ctx, struct ggml_cgraph * gf, int first, int end, bool ahead, bool resident) {
     id<MTLCommandQueue> queue = ggml_metal_device_get_queue(ctx->dev);
     id<MTLCommandBuffer> cmd = [queue commandBufferWithUnretainedReferences];
     if (first > 0 && is_decode_map(gf->nodes[first-1])) {
         [cmd encodeWaitForEvent:ctx->mapped value:ctx->router_value];
     }
     const int missing = next_missing(gf, first, end);
-    if (missing < end) {
+    if (missing < end && !resident) {
         uint64_t value = 0;
         void * ticket = les_io_lookup(gf->nodes[missing]->src[0]->data, &value);
         if (ticket) les_io_encode_wait(ticket, value + ahead, cmd);
     }
-    encode_ops(ctx, gf, first, end, cmd, QWEN4_ROUTER_BYTES);
+    encode_ops(ctx, gf, first, end, cmd, QWEN4_ROUTER_BYTES, resident);
     return cmd;
 }
 
@@ -505,7 +513,7 @@ static enum ggml_status decode_layers(ggml_metal_t ctx, struct ggml_cgraph * gf,
         ctx->decode_rows = gf->nodes[map]->ne[1];
         if (!ctx->router) {
             id<MTLDevice> device = ggml_metal_device_get_obj(ctx->dev);
-            ctx->router = [device newBufferWithLength:3*QWEN4_ROUTER_BYTES options:MTLResourceStorageModeShared];
+            ctx->router = [device newBufferWithLength:3*QWEN4_ROUTER_BYTES + QWEN4_ZERO_BYTES options:MTLResourceStorageModeShared];
             if (ctx->router) ctx->mapped = [device newSharedEvent];
         }
         if (!ctx->router || !ctx->mapped) {
@@ -516,7 +524,7 @@ static enum ggml_status decode_layers(ggml_metal_t ctx, struct ggml_cgraph * gf,
         struct ggml_metal_pipeline_with_params pub = ggml_metal_library_get_pipeline(ctx->lib, name);
         if (!pub.pipeline) pub = ggml_metal_library_compile_pipeline(ctx->lib, name, name, NULL);
         if (!pub.pipeline) return GGML_STATUS_FAILED;
-        id<MTLCommandBuffer> prev = encode_range(ctx, gf, 0, map, false);
+        id<MTLCommandBuffer> prev = encode_range(ctx, gf, 0, map, false, false);
         while (map < gf->n_nodes) {
             struct ggml_tensor * t = gf->nodes[map];
             struct ggml_tensor * src = t->src[0];
@@ -548,13 +556,13 @@ static enum ggml_status decode_layers(ggml_metal_t ctx, struct ggml_cgraph * gf,
             ggml_metal_encoder_end_encoding(enc);
             ggml_metal_encoder_free(enc);
             if (table) {
-                encode_ops(ctx, gf, map + 1, split, prev, 2*QWEN4_ROUTER_BYTES);
+                encode_ops(ctx, gf, map + 1, split, prev, 2*QWEN4_ROUTER_BYTES, false);
             }
             [prev commit];
             [ctx->cmd_bufs_ext addObject:[prev retain]];
             id<MTLCommandBuffer> ready = prev;
             if (!table) {
-                ready = encode_range(ctx, gf, map + 1, split, false);
+                ready = encode_range(ctx, gf, map + 1, split, false, false);
                 [ready commit];
                 [ctx->cmd_bufs_ext addObject:[ready retain]];
             }
@@ -563,7 +571,11 @@ static enum ggml_status decode_layers(ggml_metal_t ctx, struct ggml_cgraph * gf,
             void * ticket = les_io_lookup(data, &epoch);
             // A demand read advances its layer's event once. On an all-hit
             // layer we signal that same value ourselves after mapping the IDs.
-            id<MTLCommandBuffer> late = ticket ? encode_range(ctx, gf, split, end, true) : nil;
+            // With a hit table and one row, the resident experts keep the GPU
+            // busy after the router. Encode the rest once the slot list shows
+            // whether any expert is left for the missing phase.
+            const bool deferred = table && ctx->decode_rows == 1;
+            id<MTLCommandBuffer> late = ticket && !deferred ? encode_range(ctx, gf, split, end, true, false) : nil;
             const int64_t start = ggml_time_us();
             int32_t ids[QWEN4_ROUTER_WORDS];
             uint32_t * words = ctx->router.contents;
@@ -612,12 +624,15 @@ static enum ggml_status decode_layers(ggml_metal_t ctx, struct ggml_cgraph * gf,
                 p.fun(&slots, &input, &prediction, 0, 1, p.userdata);
             }
             if (!table) ctx->mapped.signaledValue = ctx->router_value;
-            if (ticket) {
+            if (late) {
                 uint64_t next;
                 les_io_lookup(data, &next);
                 if (epoch == next) les_io_signal(ticket, les_io_begin(ticket));
             }
-            prev = late ? late : encode_range(ctx, gf, split, end, false);
+            // A negative slot marks an expert that the GPU could not resolve.
+            bool resident = deferred;
+            for (uint32_t j = 0; resident && j < n; ++j) resident = ((const int32_t *) slots.data)[j] >= 0;
+            prev = late ? late : encode_range(ctx, gf, split, end, false, resident);
             map = end;
         }
         [prev commit];
