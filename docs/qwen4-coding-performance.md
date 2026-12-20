@@ -597,11 +597,11 @@ selected cells and reply hashes for changes intended to preserve results.
    themselves at each context length.
    [Metal selector dispatch](../ggml/src/ggml-metal/ggml-metal-ops.cpp#L450)
 
-4. **Measure GPU keepalive's effect on inference handoffs.** The
-   [inter-pass profile](#metal-inter-pass-gaps-on-the-m1-pro) places most
-   post-ready delay between GPU submission and execution. Compare
-   keepalive on and off with the same coding replay, including
-   first-token latency after idle.
+4. **Combine passes around router publication.** The
+   [inter-pass profile](#metal-inter-pass-gaps-on-the-m1-pro) measured
+   about 1.75 ms/token between passes within command buffers. Preserve
+   the required synchronization and measure partial-hit
+   ticket-to-execution time separately from the wait for expert reads.
 
 5. **Follow up on the protected-slot sweep.** Try mode 1 separately if
    the profile points to prompt staging, measuring
@@ -718,17 +718,38 @@ over 7,440 handoffs. Of the recorded post-ready interval, **81–84%**
 fell after the driver submission marker and before inference executed.
 All-resident handoffs had zero shared-event waits. Keepalive overlapped
 **83–84%** of the post-ready interval, and inference often began while
-keepalive was still executing. Keepalive's causal contribution is
-unmeasured. Instruments increased decode time by about 3.06 ms/token
+keepalive was still executing. Instruments increased decode time by about 3.06 ms/token
 relative to its adjacent control, and the system started using swap
 during recording. Use the lighter trace for the absolute gap budget
 and the system trace to locate the delay on the timeline.
 
-First run repeated probe-free A/Bs with `env.LLAMA_GPU_KEEPALIVE` set to
-`1` and `0`. Measure follow-up decode and first-token latency after idle.
-If disabling keepalive speeds decode, test suspending or pacing it during
-inference. If the effect is negligible, test combining passes around
-router publication while preserving the required synchronization.
+#### GPU keepalive A/B
+
+At `9f50cd5`, the same diagnostic Release binary ran the 5,551-token
+coding replay with `env.LLAMA_GPU_KEEPALIVE` set to `1` and `0`. The four
+runs used fresh workers in on, off, off, on order. Lightweight host and
+command-buffer timing was enabled, with Instruments and stage counters
+disabled. Replies, token counts, live-prefix reuse and sampled layer
+residency all matched. System swap held at 476 MiB across all four runs.
+
+| Post-ready gap, mean ms/token | On early | Off early | On settled | Off settled |
+|---|---:|---:|---:|---:|
+| All eight experts resident | 0.728 | 0.655 | 0.801 | 0.742 |
+| Partial hit | 1.462 | 1.651 | 1.104 | 1.282 |
+| All layers | 2.218 | 2.342 | 1.906 | 2.024 |
+
+Disabling keepalive saved 0.06–0.07 ms/token on all-resident handoffs
+and added 0.18–0.19 ms/token on partial hits. The partial-hit interval
+starts after the demand signal timestamp. The full post-ready gap
+grew by about 0.12 ms/token in both windows.
+
+Pooled follow-up decode was **28.52 tok/s on and 28.44 tok/s off**.
+Follow-up inference, including prefill, took 28.88 and 28.87 s
+respectively. The direction of the decode difference reversed between
+the two pairs. Keep keepalive enabled for this workload and prioritize
+combining passes around router publication. Any further keepalive
+comparison should include first-token latency after idle, long-context
+decode and power.
 
 ### Research references
 
