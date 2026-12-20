@@ -46,7 +46,9 @@ the next layer. The router still selects all eight experts independently.
 
 Prefetch uses the same slot policy. Pending reads pin their slots until
 publication. Phase changes synchronize readers and GPU work before invalidating
-mappings and score history.
+mappings and score history. Packed Qwen4-35B-A3B
+[keeps most windows](adaptive-prefill.md#qwen4-35b-a3b-on-apple-silicon) and
+their scores through a prompt that follows a reply.
 
 During [Qwen4-35B-A3B decode](../architecture.md#residentmissing-overlap),
 lookahead ranks eight candidates for the next layer and skips cached experts

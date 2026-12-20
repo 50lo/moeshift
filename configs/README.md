@@ -136,8 +136,11 @@ the separate archive of previous conversations, which otherwise has an
 8 GiB budget. Returning to an unrelated conversation may require processing
 its prompt again. macOS can use spare RAM for reclaimable file pages beyond
 the app's own footprint. The 60 protected slots add about 2.55 GB of expert
-storage over the six-slot preset. For lower memory use, restore the three
-values to `1`, `6` and `2`, respectively.
+storage over the six-slot preset. A prompt that follows a reply
+[keeps most of it](../docs/les/adaptive-prefill.md#qwen4-35b-a3b-on-apple-silicon)
+in memory, so the next reply starts with the experts of the previous one.
+For lower memory use, restore the three values to `1`, `6` and `2`,
+respectively.
 
 Keep `cache_prompt` enabled in your client and put stable context before
 frequently edited text. See the [edit benchmark](../benchmarks/README.md#qwen4-code-edits)

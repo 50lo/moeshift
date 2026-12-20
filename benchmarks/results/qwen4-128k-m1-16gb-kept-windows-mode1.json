@@ -1,0 +1,73 @@
+{
+  "machine": "Apple M1",
+  "installed_ram_bytes": 17179869184,
+  "macos": "27.0.1",
+  "commit": "3a978ae",
+  "dirty": true,
+  "binary_sha256": "1da69e4d24d4fae412dc14a517467bd2724fb7adc6d46db3218aad237dd83ff8",
+  "context_window": 131072,
+  "model": "qwen4-35b-a3b-rco-gsq-iq3-xxs",
+  "config_args": {
+    "ctx-size": 131072,
+    "ctx-checkpoints": 1,
+    "prefill-max-tokens": 3072,
+    "moe-prefill-bank": 256,
+    "moe-decode-bank": 0,
+    "n-gpu-layers": 99,
+    "flash-attn": "on",
+    "cache-type-k": "q8_0",
+    "cache-type-v": "q8_0",
+    "threads": 8,
+    "no-mmap": false,
+    "alias": "qwen4-35b-a3b-rco-gsq-iq3-xxs"
+  },
+  "config_env": {
+    "LLAMA_MOE_QUIET": 1,
+    "LLAMA_GPU_KEEPALIVE": 1,
+    "LLAMA_MOE_DECODE_WINDOW": 12,
+    "LLAMA_MOE_LOOKAHEAD_PREFETCH": 1,
+    "LLAMA_MOE_PREFETCH_READ": 0,
+    "LLAMA_MOE_LOOKAHEAD_PREFETCH_DEPTH": 3,
+    "LLAMA_MOE_PREFILL_PIPELINE": 1,
+    "LLAMA_MOE_PROTECTED_SLOTS": 60
+  },
+  "swap_before": "total = 2048.00M  used = 586.00M  free = 1462.00M  (encrypted)",
+  "usage": {
+    "completion_tokens": 512,
+    "prompt_tokens": 127051,
+    "total_tokens": 127563,
+    "prompt_tokens_details": {
+      "cached_tokens": 0
+    }
+  },
+  "timings": {
+    "cache_n": 0,
+    "prompt_n": 127051,
+    "prompt_ms": 769776.524,
+    "prompt_per_token_ms": 6.058799411260045,
+    "prompt_per_second": 165.04920069503186,
+    "predicted_n": 512,
+    "predicted_ms": 38339.429,
+    "predicted_per_token_ms": 74.881697265625,
+    "predicted_per_second": 13.354398157572978
+  },
+  "wall_s": 811.3521957500016,
+  "finish_reason": "length",
+  "response_sha256": "25e74ed15fac689ca3c6a5630b426dc7621f1ab83e12e39cef63e9e2ecf3bacc",
+  "process_memory": {
+    "router": {
+      "rss": 8224768,
+      "physical": 9945664,
+      "peak": 11207232
+    },
+    "worker": {
+      "rss": 9385721856,
+      "physical": 5655148200,
+      "peak": 5655148200
+    }
+  },
+  "sum_lifetime_peak_footprints_bytes": 5666355432,
+  "swap_after": "total = 2048.00M  used = 586.00M  free = 1462.00M  (encrypted)",
+  "peak_sampled_physical_footprint_bytes": 5665061096,
+  "peak_sampled_rss_bytes": 9392390144
+}

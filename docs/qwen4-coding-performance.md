@@ -244,6 +244,12 @@ rebuild and sort, including partial tails and an all-tied cutoff.
 
 ## Mac mini M1 16 GB, 128K
 
+In a conversation on a full 128K window, follow-up replies now decode at
+**13.01 to 13.29 tok/s**, up from 11.66 to 12.30, with unchanged replies.
+Cold prefill and the first reply did not change, and the peak physical
+footprint is 6.78 GB instead of 5.94 GB. The sections below give the
+baseline, the decode profile, the two changes and what did not help.
+
 The [128K harness](../benchmarks/README.md#qwen4-128k-measurement) sends the
 same 127,051-token prompt to a 16 GB Mac mini with a base M1 and asks for
 512 tokens at temperature zero with seed 123 and thinking disabled. Each row
@@ -329,3 +335,131 @@ resident layers. That is 1% to 3%, less than the variation between runs.
 Doubling the protected slots raised decode by 2.5% in one run and added
 2.75 GB. The gain comes after the cold start: the first 100 tokens ran at
 10.29 tok/s, and the tokens after the first 200 at 14.52 tok/s against 14.02.
+
+### Keep decode windows across prompts
+
+The two layer buffers of a prompt share their allocation with the decode
+windows, so every prompt cleared all windows and each reply of a conversation
+started as cold as the first. A prompt that follows a reply now
+[keeps the windows behind the layer buffers](les/adaptive-prefill.md#qwen4-35b-a3b-on-apple-silicon),
+30 of 40 layers with 60 protected slots, with their slot tables and
+protected scores. It copies experts from those windows instead of reading
+them again. The first prompt, and a prompt from its second full-layer batch
+on, release the windows as before.
+
+`qwen4-128k.py --follow-ups` continues the conversation on the same worker
+with prompt caching on: a short question, a 6,000-character paste and
+another short question, each answered with 128 tokens. Before is the
+`3a978ae` build. After has the resident skip and the kept windows. The
+configuration is the one above.
+
+| Turn | Prompt tokens | Prefill before | Prefill after | Decode before | Decode after |
+|---:|---:|---:|---:|---:|---:|
+| 1 | 127,051 | 788.22 s | 788.39 s | 13.18 tok/s | 13.30 tok/s |
+| 2 | 549 | 7.64 s | 7.28 s | 12.30 tok/s | **13.01 tok/s** |
+| 3 | 1,213 | 11.34 s | 11.38 s | 11.68 tok/s | **12.60 tok/s** |
+| 4 | 165 | 4.25 s | 4.08 s | 11.66 tok/s | **13.29 tok/s** |
+
+The first reply has 512 tokens. Follow-up replies decode 5.8%, 7.9% and
+14.0% faster and all four replies keep their SHA-256. Peak physical
+footprint rose from 5.94 to 6.78 GB: the kept windows now stay resident
+while a follow-up batch uses its prompt buffers. About 600 MB was already
+in swap before these runs, left by the second dropped version below. It did
+not grow in any of them.
+
+The same conversation on the 6,071-token prompt with a 256-token first
+reply, two runs per build:
+
+| Turn | Prompt tokens | Prefill before | Prefill after | Decode before | Decode after |
+|---:|---:|---:|---:|---:|---:|
+| 1 | 6,071 | 31.77 / 31.92 s | 31.86 / 31.92 s | 14.46 / 14.42 tok/s | 14.61 / 14.49 tok/s |
+| 2 | 293 | 4.93 / 5.33 s | 4.96 / 5.00 s | 13.83 / 13.64 tok/s | 14.56 / 14.47 tok/s |
+| 3 | 1,213 | 8.38 / 8.52 s | 8.41 / 8.38 s | 13.29 / 13.09 tok/s | 14.06 / 14.03 tok/s |
+| 4 | 164 | 2.59 / 2.73 s | 2.59 / 2.54 s | 14.26 / 13.75 tok/s | 15.46 / 15.52 tok/s |
+| 5 | 313 | 5.28 / 5.54 s | 5.03 / 5.09 s | 13.33 / 13.32 tok/s | 14.21 / 14.14 tok/s |
+| 6 | 1,213 | 8.56 / 8.64 s | 8.53 / 8.46 s | 13.13 / 13.02 tok/s | 13.84 / 13.89 tok/s |
+
+Follow-up decode is 5% to 13% faster, every reply matches its baseline hash
+and the peak moved from 4.35 to 4.43 GB.
+
+The single cold 128K request is unchanged within its variation: 786.26 s,
+13.31 tok/s and 5.66 GB with the same reply hash.
+
+Two other settings of the 128K conversation on the same build, one run each:
+
+| Setting | Cold prefill | First reply | Follow-up prefill | Follow-up decode | Peak |
+|---|---:|---:|---:|---:|---:|
+| Mode 2, 60 slots | 788.39 s | 13.30 tok/s | 7.28, 11.38, 4.08 s | 13.01, 12.60, 13.29 tok/s | 6.78 GB |
+| Mode 1, 60 slots | 769.50 s | 13.34 tok/s | 7.62, 10.93, 3.72 s | 13.65, 13.23, 13.93 tok/s | 6.79 GB |
+| Mode 2, 120 slots | 783.70 s | 13.43 tok/s | 7.02, 11.28, 3.71 s | 14.11, 13.78, 13.75 tok/s | 9.60 GB |
+
+All three return the same four replies. Mode 1 was 2.4% faster in cold
+prefill (2.1% on the single request, 769.78 s) and about 5% faster in
+follow-up decode. It reads full layers from 1,024 prompt tokens instead of
+256 and keeps the
+[archive of earlier conversations](../configs/README.md#repeated-coding-requests-on-a-32-gb-mac)
+that mode 2 skips. These runs had one conversation and did not exercise the
+archive. With 120 slots, follow-up decode is 3% to 9% above 60 slots for
+2.8 GB more. Against the `3a978ae` build in its original setting, follow-up
+decode improved by 11% to 19% with mode 1 and by 15% to 18% with 120 slots.
+
+Other settings, one run each of a temporary four-turn script on the
+6,071-token prompt. The three values are the follow-up replies:
+
+| Setting | Decode before | Decode after | Peak before / after |
+|---|---:|---:|---:|
+| Pipeline mode 1 | 14.21, 14.40, 14.33 tok/s | 15.51, 14.84, 15.21 tok/s | 4.31 / 4.31 GB |
+| Six protected slots, mode 1, two lookahead reads | 14.70, 14.54, 14.50 tok/s | 14.75, 14.54, 14.47 tok/s | 1.75 / 1.75 GB |
+| MTP verification | 6.80, 7.27, 6.71 tok/s | 7.36, 7.61, 7.08 tok/s | 4.45 / 4.50 GB |
+
+All replies matched their baseline hashes, also with a 6,214-token paste
+that releases the windows at its second batch. The six-slot preset keeps 11
+windows of 21 slots and gains nothing measurable.
+
+Two earlier versions were dropped:
+
+- Without copies in the full-layer reader, the two prompts of about 300
+  tokens took 5.83 and 5.92 s in one run. The kept windows leave less memory
+  for the file cache, so more of each full-layer read came from the SSD.
+- Moving one layer buffer behind the windows kept 36 of 40 layers but added
+  that buffer to the peak of the 6K conversation: 4.38 to 4.80 GB with 60
+  protected slots, and 1.75 to 2.07 GB on the six-slot preset, which gained
+  nothing. While its larger range also covered a cold 128K prompt with 120
+  slots, that prefill took 1,015 s instead of 789 s and left 600 MB in swap.
+
+Reports from uncommitted builds record `3a978ae` with `dirty` set. Their
+`binary_sha256` starts with `f1af21ff` for the `3a978ae` build, `65cf94ce`
+for the resident skip alone and `1da69e4d` for both changes.
+
+`test-metal-moe-phases` compares the resident skip with the full reduction
+for published, partly unresolved and unresolved experts.
+`test-les-active-ranges` checks that a single prefix keeps its bytes when
+the range grows or shrinks, which the kept windows rely on. The synthetic
+`test-llama-archs` and the Metal `test-backend-ops` pass the same 102 and
+291 checks as at `3a978ae` before both stop in code this work did not
+touch: the synthetic Qwen4 model lacks a hyper-connection key, and the CPU
+reference has no Q2_0 row lookup. No other model family, Flash Next, image
+input or other Mac was run with real weights.
+
+### Not helpful on the base M1
+
+One 512-token run each on the 6,071-token prompt, where repeated baseline
+runs gave 13.66 to 14.95 tok/s:
+
+| Change | Decode | Baseline in the same series |
+|---|---:|---:|
+| Fused hyper-connection kernel | 14.39 tok/s | 14.37 tok/s |
+| Wide expert kernel | 14.44 tok/s | 14.37 tok/s |
+| Both kernels | 14.51 tok/s | 14.37 tok/s |
+| GPU keepalive off | 14.06 tok/s | 13.66 and 14.48 tok/s |
+| Four threads | 14.23 tok/s | 13.66 and 14.48 tok/s |
+| Two lookahead reads | 14.18 tok/s | 13.66 and 14.48 tok/s |
+| Pipeline mode 1 | 14.88 tok/s | 14.95 tok/s |
+| 150 protected slots (7.42 GB) | 14.89 tok/s | 14.95 tok/s |
+| Uncached reads for decode misses | 14.08 tok/s | 14.87 tok/s |
+| MTP verification | 7.79 tok/s | 14.58 tok/s |
+
+Uncached reads lose the file-cache copies that serve most steady-state
+misses. Requantizing the output matrix or the projections would cut the
+bytes read per token, but it changes the model and its quality was not
+evaluated, so no weights were changed.

@@ -117,6 +117,20 @@ the decode windows and protected cache stay active. Virtual
 addresses stay reserved while discarded host pages become reusable by macOS.
 The next prefill restores the shared-bank ranges before using them.
 
+Packed Qwen4-35B-A3B keeps most decode windows through a prompt that follows a
+reply. The two layer buffers of a prompt overlap the first windows, which are
+cleared as before. The windows behind them stay in the active range with their
+experts, slot tables and protected scores, so the next reply starts with the
+cache of the previous one. A prompt batch copies the experts that a kept
+window holds and reads only the others, for single experts and for full
+layers. The first prompt has nothing to keep and activates only the layer
+buffers. So does a prompt from its second full-layer batch on: each such batch
+reads every expert file, and the file cache needs the memory more than the
+next reply needs the windows. While the windows are kept, a prompt holds the
+decode range instead of releasing it. The `packed streaming` diagnostic
+reports how many windows can be kept: 30 of 40 with 60 protected slots, 34
+with 120 and 11 with six.
+
 Expert execution uses the common Metal phase identifiers in
 `ggml/src/ggml-metal/ggml-metal-impl.h`: `ALL` (0), `RESIDENT` (1), and
 `MISSING` (2). The resident/missing path requires Metal placement. Predictions
@@ -146,6 +160,7 @@ cmake --build build --target moeshift test-les-active-ranges test-metal-moe-phas
 ctest --test-dir build -R '^(test-les-active-ranges|test-metal-moe-phases)$' --output-on-failure
 ```
 
-These checks cover Metal active-range shrink/restore and shared phase constants.
-They are not end-to-end performance benchmarks; see the repository README for
-measured inference results.
+These checks cover Metal active-range shrink/restore, the prefix bytes that
+kept decode windows rely on, the Qwen4 resident skip and shared phase
+constants. They are not end-to-end performance benchmarks; see the repository
+README for measured inference results.

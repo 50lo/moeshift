@@ -579,6 +579,38 @@ struct llama_moe_slot_runtime::impl {
         uint64_t age = 0;
         les_protected_cache protected_cache;
         std::mutex mutex;
+
+        // A prompt reuses the tables above for its own packs. A decode window
+        // behind those packs keeps its experts, so keep its tables too.
+        struct window_tables {
+            std::vector<int32_t> slot_to_expert;
+            std::vector<int32_t> expert_to_slot;
+            std::vector<uint64_t> slot_age;
+            uint64_t age = 0;
+            les_protected_cache protected_cache;
+        };
+        std::unique_ptr<window_tables> kept;
+        bool keeps_window = false; // no prompt pack overlaps this window
+
+        // Call with no expert read in flight. An empty window is not kept.
+        bool keep_window() {
+            if (!kept && std::any_of(slot_to_expert.begin(), slot_to_expert.end(), [](int32_t e) { return e >= 0; }))
+                kept.reset(new window_tables{slot_to_expert, expert_to_slot, slot_age, age, protected_cache});
+            return kept != nullptr;
+        }
+
+        bool restore_window() {
+            if (!kept) return false;
+            slot_to_expert = std::move(kept->slot_to_expert);
+            expert_to_slot = std::move(kept->expert_to_slot);
+            slot_age = std::move(kept->slot_age);
+            age = kept->age;
+            protected_cache = std::move(kept->protected_cache);
+            kept.reset();
+            published = expert_to_slot;
+            std::fill(decode_pins.begin(), decode_pins.end(), 0);
+            return true;
+        }
     };
     struct map_userdata {
         llama_moe_slot_runtime * runtime = nullptr;
@@ -1800,7 +1832,17 @@ install_timing start_demand(
                 io_calls_all.fetch_add(1, std::memory_order_relaxed);
             } else
 #endif
-            {
+            if (!window_mode && state.kept && state.pack_base == state.dec_pack_base && state.pack_path == state.dec_pack_path) {
+                // A kept decode window holds the same bytes as the file.
+                int first = 0;
+                for (int i = 0; i <= count; ++i) {
+                    const int32_t slot = i < count ? state.kept->expert_to_slot[(size_t) items[i].expert] : 0;
+                    if (slot < 0) continue;
+                    if (i > first) readv_span(fd_for(path), base + size_t(items[first].expert)*stride, dst + first, i - first);
+                    if (i < count) memcpy(dst[i].iov_base, state.decode_pack + size_t(slot)*stride, stride);
+                    first = i + 1;
+                }
+            } else {
                 readv_span(fd_for(path), offset, dst, count);
             }
             const auto dt = now_ns() - start;
@@ -1975,6 +2017,11 @@ install_timing start_demand(
     bool cached_packs = false;
     size_t prompt_bytes = 0;
     size_t decode_bytes = 0;
+    // Both packs overlap the first decode windows. A prompt that follows a
+    // reply keeps the whole decode range active, so the windows behind the
+    // packs keep their experts. A long prompt gives that memory back.
+    bool prompt_keeps = false;
+    bool prompt_long = false;
 
     ggml_backend_buffer_t output_buffer = nullptr;
     bool reading_prompt = false;
@@ -1991,8 +2038,9 @@ install_timing start_demand(
         auto park = lookup_metal_buf_fn(output_buffer, "ggml_backend_metal_buffer_park");
         auto unpark = lookup_metal_buf_fn(output_buffer, "ggml_backend_metal_buffer_unpark");
         const size_t off = 0, bytes = ahead ? prompt_bytes : prompt_bytes/2;
+        // The range of kept windows already covers both packs.
         if (!ranges || !park || !unpark || (ahead && !park(output_buffer)) ||
-            !ranges(buffer, &off, &bytes, 1) || (!ahead && !unpark(output_buffer)))
+            (!prompt_keeps && !ranges(buffer, &off, &bytes, 1)) || (!ahead && !unpark(output_buffer)))
             throw std::runtime_error("failed to swap prompt read-ahead and output weights");
         reading_prompt = ahead;
     }
@@ -2042,6 +2090,7 @@ install_timing start_demand(
             // Reassign the remaining slots to protected entries at the same capacity.
             if (st.protected_cache.enabled()) st.protected_cache.recent_limit = 11;
             st.prompt_pack = data + ((il+1) % 2)*pitch;
+            st.keeps_window = decode_bytes >= prompt_bytes;
             st.decode_pack = data + decode_bytes;
 #ifdef __APPLE__
             const int fd = fd_for(st.dec_pack_path);
@@ -2077,7 +2126,8 @@ install_timing start_demand(
             }
             decode_bytes += overflow;
         }
-        moe_log("packed streaming: prompt=%zu decode=%zu", prompt_bytes, decode_bytes);
+        moe_log("packed streaming: prompt=%zu decode=%zu kept-windows=%d", prompt_bytes, decode_bytes,
+                (int) std::count_if(layers.begin(), layers.end(), [](const layer_state & st) { return st.keeps_window; }));
     }
 
     uint8_t * prefill_data = nullptr;
@@ -2125,6 +2175,23 @@ install_timing start_demand(
 #endif
     }
 
+    // Fill experts [first, last) of a prompt pack. A kept decode window holds
+    // the same bytes as the file: copy what it has and read the runs between.
+    void read_pack(const layer_state & st, int fd, int first, int last) {
+        const size_t stride = st.pack_stride;
+        const bool kept = st.kept && st.pack_base == st.dec_pack_base && st.pack_path == st.dec_pack_path;
+        for (int e = first; e <= last; ++e) {
+            const int32_t slot = e == last ? 0 : kept ? st.kept->expert_to_slot[(size_t) e] : -1;
+            if (slot < 0) continue;
+            if (e > first) {
+                struct iovec run = {st.prompt_pack + first*stride, (e - first)*stride};
+                readv_span(fd, st.pack_base + first*stride, &run, 1);
+            }
+            if (e < last) memcpy(st.prompt_pack + e*stride, st.decode_pack + size_t(slot)*stride, stride);
+            first = e + 1;
+        }
+    }
+
     void start_prefill_read(int layer) {
         GGML_ASSERT(!prefill_reader.joinable());
         const auto & state = layers[layer];
@@ -2159,12 +2226,10 @@ install_timing start_demand(
 #if defined(__APPLE__) && defined(GGML_USE_METAL)
                 if (layers[layer].prompt_pack) {
                     const size_t parts = 2;
-                    const size_t chunk = bytes / parts;
                     std::mutex err;
                     auto read = [&](size_t i) {
-                        struct iovec block = {layers[layer].prompt_pack + chunk*i, chunk};
                         try {
-                            readv_span(fd, layers[layer].pack_base + chunk*i, &block, 1);
+                            read_pack(layers[layer], fd, int(n_expert*i/parts), int(n_expert*(i + 1)/parts));
                         } catch (const std::exception & e) {
                             std::lock_guard<std::mutex> lock(err);
                             prefill_error = e.what();
@@ -2896,14 +2961,18 @@ void llama_moe_slot_runtime::set_adaptive_phase(bool decode) {
     const size_t retained = std::stoul(std::getenv("LLAMA_LES_DECODE_BANK"));
     using span = std::pair<size_t, size_t>;
     std::map<ggml_backend_buffer_t, std::map<ggml_tensor *, size_t>> bases;
+    bool keeps = false;
     for (auto & state : pimpl->layers) {
         for (const auto & binding : state.bindings) {
             auto * base = binding.tensor->view_src;
             if (!base || !base->buffer) throw std::runtime_error("adaptive LES requires shared expert bases");
             bases[base->buffer][base] = std::max(bases[base->buffer][base], binding.tensor->nb[2]);
         }
+        if (!decode && state.keeps_window) keeps |= state.keep_window();
         pimpl->clear_layer_cache(state);
     }
+    pimpl->prompt_keeps = keeps;
+    pimpl->prompt_long = false;
     for (const auto & buffer : bases) {
         std::vector<span> ranges;
         for (const auto & base : buffer.second) {
@@ -2913,7 +2982,7 @@ void llama_moe_slot_runtime::set_adaptive_phase(bool decode) {
             if (decode) ranges.emplace_back(offset + discard, ggml_nbytes(base.first) - discard);
             else ranges.emplace_back(offset, pimpl->n_slots * base.second);
         }
-        if (pimpl->prompt_bytes) ranges = {{0, decode ? pimpl->decode_bytes : pimpl->prompt_bytes/2}};
+        if (pimpl->prompt_bytes) ranges = {{0, decode || keeps ? pimpl->decode_bytes : pimpl->prompt_bytes/2}};
         std::sort(ranges.begin(), ranges.end());
         std::vector<size_t> offsets, sizes;
         for (const auto & range : ranges) { offsets.push_back(range.first); sizes.push_back(range.second); }
@@ -3083,10 +3152,10 @@ void llama_moe_slot_runtime::process(
                 continue;
             }
             std::lock_guard<std::mutex> lk(st.mutex);
-            llama_moe_slot_runtime::impl::clear_layer_cache(st);
+            if (!st.restore_window()) llama_moe_slot_runtime::impl::clear_layer_cache(st);
         }
         // 当前层自己在锁内清（不用再锁）
-        llama_moe_slot_runtime::impl::clear_layer_cache(state);
+        if (!state.restore_window()) llama_moe_slot_runtime::impl::clear_layer_cache(state);
 
         // 缓存预热：窗口刚开、缓存刚清空（每轮生成都会走到这里一次）。
         //
@@ -3142,6 +3211,16 @@ void llama_moe_slot_runtime::process(
     if (state.prompt_pack && !window_mode && (layer == 0 || (layer == pimpl->last_moe_layer && !pipelined_prefill))) {
         // At both boundaries the previous use of the bank is complete.
         pimpl->stop_prefill_read();
+        if (layer == 0 && pipelined_prefill) {
+            // Every pipelined batch reads all expert files. From the second
+            // one on the file cache needs the memory more than the next
+            // reply needs the kept windows.
+            if (pimpl->prompt_keeps && pimpl->prompt_long) {
+                for (auto & st : pimpl->layers) st.kept.reset();
+                pimpl->prompt_keeps = false;
+            }
+            pimpl->prompt_long = true;
+        }
         pimpl->resize_prompt(layer == 0);
     }
     if (state.prompt_pack && !window_mode && pipelined_prefill) {

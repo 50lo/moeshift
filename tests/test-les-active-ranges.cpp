@@ -20,7 +20,19 @@ int main() {
     check(!ggml_backend_metal_buffer_active_ranges(buffer, nullptr, nullptr, 2));
     check(ggml_backend_metal_buffer_active_ranges(buffer, nullptr, nullptr, 0));
     check(ggml_backend_buffer_get_base(buffer) == address);
+    // Kept decode windows rely on this: a single prefix keeps its bytes when
+    // it grows or shrinks, and the released pages read as zero.
+    auto * bytes = (unsigned char *) address;
+    size_t start = 0, small = 256*1024, large = 768*1024;
+    check(ggml_backend_metal_buffer_active_ranges(buffer, &start, &small, 1));
+    bytes[0] = 1;
+    bytes[small - 1] = 2;
+    check(ggml_backend_metal_buffer_active_ranges(buffer, &start, &large, 1));
+    bytes[large - 1] = 3;
+    check(bytes[0] == 1 && bytes[small - 1] == 2);
+    check(ggml_backend_metal_buffer_active_ranges(buffer, &start, &small, 1));
+    check(bytes[0] == 1 && bytes[small - 1] == 2 && bytes[large - 1] == 0);
     check(ggml_backend_metal_buffer_active_ranges(buffer, offsets, sizes, 2));
     ggml_backend_buffer_free(buffer);
-    std::puts("PASS: shrink, restore, shrink; stable address; invalid ranges rejected");
+    std::puts("PASS: shrink, restore, shrink; stable address; prefix bytes kept; invalid ranges rejected");
 }
