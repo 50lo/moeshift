@@ -107,6 +107,9 @@ struct server_slot {
     int32_t n_prompt_tokens_cache     = 0;
     int32_t n_prompt_tokens_processed = 0;
 
+    // Position of the checkpoint after the instructions, which a new conversation can share.
+    int64_t n_prefix_checkpoint = 0;
+
     size_t last_nl_pos = 0;
 
     std::string  generated_text;
@@ -2087,17 +2090,23 @@ private:
 
     // n_tokens_cur: the number of tokens added to the batch for the current slot
     void create_checkpoint(server_slot & slot, const int64_t n_tokens_cur, llama_pos pos_min, llama_pos pos_max) {
-        while (slot.prompt.checkpoints.size() >= (size_t) params_base.n_ctx_checkpoints) {
+        // Keep the checkpoint after the instructions in addition to the configured number.
+        const auto replaceable = [&](const auto & cur) {
+            return slot.n_prefix_checkpoint == 0 || cur.n_tokens != slot.n_prefix_checkpoint;
+        };
+        auto & checkpoints = slot.prompt.checkpoints;
+        while (std::count_if(checkpoints.begin(), checkpoints.end(), replaceable) >= params_base.n_ctx_checkpoints) {
             // make room for the new checkpoint, if needed
-            const auto & cur = slot.prompt.checkpoints.front();
+            const auto oldest = std::find_if(checkpoints.begin(), checkpoints.end(), replaceable);
+            const auto & cur = *oldest;
 
             SLT_WRN(slot, "erasing old context checkpoint (pos_min = %d, pos_max = %d, n_tokens = %" PRId64 ", size = %.3f MiB)\n",
                     cur.pos_min, cur.pos_max, cur.n_tokens, (float) cur.size() / 1024 / 1024);
 
-            slot.prompt.checkpoints.erase(slot.prompt.checkpoints.begin());
+            checkpoints.erase(oldest);
         }
 
-        auto & cur = slot.prompt.checkpoints.emplace_back();
+        auto & cur = checkpoints.emplace_back();
 
         cur.update_pos(slot.prompt.n_tokens() - n_tokens_cur, pos_min, pos_max);
 
@@ -2106,7 +2115,7 @@ private:
 
         SLT_INF(slot,
                 "created context checkpoint %d of %d (pos_min = %d, pos_max = %d, n_tokens = %" PRId64 ", size = %.3f MiB)\n",
-                (int) slot.prompt.checkpoints.size(), params_base.n_ctx_checkpoints, cur.pos_min,
+                (int) checkpoints.size(), params_base.n_ctx_checkpoints + (slot.n_prefix_checkpoint > 0), cur.pos_min,
                 cur.pos_max, cur.n_tokens, (float) cur.size() / 1024 / 1024);
     }
 
@@ -3323,6 +3332,9 @@ private:
                     // note: we create the checkpoint before calling llama_decode(), so the current batch is not
                     //       yet processed and therefore it is not part of the checkpoint.
                     if (do_checkpoint) {
+                        if (single_qwen4 && slot.n_prompt_tokens_cache == 0) {
+                            slot.n_prefix_checkpoint = n_tokens_start == slot.task->params.n_before_user ? n_tokens_start : 0;
+                        }
                         create_checkpoint(slot, n_tokens_cur, pos_min, pos_max);
                     }
                 }
