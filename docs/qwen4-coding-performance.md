@@ -247,8 +247,10 @@ rebuild and sort, including partial tails and an all-tied cutoff.
 In a conversation on a full 128K window, follow-up replies now decode at
 **13.01 to 13.29 tok/s**, up from 11.66 to 12.30, with unchanged replies.
 Cold prefill and the first reply did not change, and the peak physical
-footprint is 6.78 GB instead of 5.94 GB. The sections below give the
-baseline, the decode profile, the two changes and what did not help.
+footprint is 6.78 GB instead of 5.94 GB. A later change lets a short
+[follow-up start its reply](#continue-from-the-live-state) after 1.4 to 2.7 s
+instead of 4.1 to 7.3 s. The sections below give the baseline, the decode
+profile, the changes and what did not help.
 
 The [128K harness](../benchmarks/README.md#qwen4-128k-measurement) sends the
 same 127,051-token prompt to a 16 GB Mac mini with a base M1 and asks for
@@ -440,6 +442,52 @@ the range grows or shrinks, which the kept windows rely on. The synthetic
 touch: the synthetic Qwen4 model lacks a hyper-connection key, and the CPU
 reference has no Q2_0 row lookup. No other model family, Flash Next, image
 input or other Mac was run with real weights.
+
+### Continue from the live state
+
+Every follow-up used to go back to the checkpoint before the last reply and
+process that reply again, although the server had just generated it. Qwen4 has
+recurrent layers that can't be rewound, but a request that repeats the whole
+conversation does not need rewinding. It now
+[continues from the live state](les/adaptive-prefill.md#qwen4-code-edits) and
+processes only the new tokens.
+
+The same conversations as above. At 6,071 tokens, two runs per build,
+alternating in one session:
+
+| Turn | Tokens before | Tokens after | Prefill before | Prefill after | Decode before | Decode after |
+|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 6,071 | 6,071 | 32.16 / 32.09 s | 32.05 / 32.01 s | 13.79 / 13.68 tok/s | 13.73 / 13.74 tok/s |
+| 2 | 293 | 22 | 5.45 / 5.54 s | **1.84 / 1.80 s** | 14.03 / 14.19 tok/s | 14.92 / 14.90 tok/s |
+| 3 | 1,213 | 1,067 | 8.45 / 8.55 s | 7.74 / 7.71 s | 13.77 / 13.58 tok/s | 13.70 / 13.71 tok/s |
+| 4 | 164 | 22 | 2.75 / 3.19 s | **0.98 / 0.97 s** | 15.28 / 14.67 tok/s | 14.86 / 14.90 tok/s |
+| 5 | 313 | 22 | 5.39 / 5.60 s | **1.77 / 1.77 s** | 13.85 / 13.78 tok/s | 14.55 / 14.55 tok/s |
+| 6 | 1,213 | 1,067 | 8.61 / 8.64 s | 7.82 / 7.84 s | 13.46 / 13.49 tok/s | 13.60 / 13.60 tok/s |
+
+At 128K, one run per build, the earlier one before a restart of the Mac:
+
+| Turn | Tokens before | Tokens after | Prefill before | Prefill after |
+|---:|---:|---:|---:|---:|
+| 1 | 127,051 | 127,051 | 788.39 s | 788.08 s |
+| 2 | 549 | 22 | 7.28 s | **2.70 s** |
+| 3 | 1,213 | 1,067 | 11.38 s | 10.37 s |
+| 4 | 165 | 21 | 4.08 s | **1.36 s** |
+
+The peak physical footprint was 6.62 GB at 128K and swap stayed at zero. The
+first reply keeps its SHA-256. Later replies differ from the earlier build,
+because the state now comes from generating the reply token by token and not
+from processing it as a batch. Both round differently. In one comparison with
+a full prefill, the probabilities of the next token differed by at most 0.015
+after three follow-ups. Without any follow-up, the earlier build showed
+differences up to 0.063 between a token it generated and the same position in
+a fresh prompt.
+
+The earlier build is `9a7cd17` (`binary_sha256` starts with `1da69e4d`), the
+later one starts with `fb239bfe`. The 6K reports of the earlier build record
+`dirty` because the checkout already had the change.
+`tests/test-moeshift-inference.py` checks such a follow-up against a full prefill
+on synthetic Llama, Qwen3 MoE and Mamba models. MTP keeps the earlier
+behaviour. Image input and other model families were not run with real weights.
 
 ### Not helpful on the base M1
 

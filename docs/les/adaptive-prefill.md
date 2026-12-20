@@ -54,6 +54,14 @@ the latest user message starts within the preceding checkpoint spacing
 (default 256 tokens), the server uses that boundary instead. It skips
 the split when an existing checkpoint is already close enough.
 
+A request that repeats the whole conversation, including the last reply, and
+adds text at its end continues from the live state. It processes only the new
+tokens and does not go back to a checkpoint. This applies to every model with
+recurrent layers or sliding-window attention, but not with a draft context
+(MTP). The reply then follows from the state the model had while it
+generated, which rounds differently from processing the same tokens as a
+batch, so its text can differ from a run without the cache.
+
 The server still validates the shared token prefix before restoring
 recurrent state. Edits before the checkpoint may need a full prefill.
 Media, MTP and multiple-checkpoint configurations retain the usual splits.

@@ -3016,7 +3016,13 @@ private:
                                     SLT_WRN(slot, "%s\n", st1.str().c_str());
                                 }
 
-                                if (pos_min >= pos_min_thold) {
+                                // A state that ends where the new tokens start needs no rewinding.
+                                // A draft context still goes back to a checkpoint together with the target.
+                                const bool continues = !ctx_dft && n_past == slot.prompt.n_tokens() &&
+                                        n_past < slot.task->n_tokens() &&
+                                        llama_memory_seq_pos_max(llama_get_memory(ctx_tgt), slot.id) == pos_next - 1;
+
+                                if (!continues && pos_min >= pos_min_thold) {
                                     // search for a context checkpoint
                                     const auto it = std::find_if(
                                         slot.prompt.checkpoints.rbegin(),

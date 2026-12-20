@@ -141,7 +141,16 @@ if __name__ == "__main__":
                     chat = request(port, "POST", "/v1/chat/completions", {
                         "model": arch, "messages": [{"role": "user", "content": "abc"}], "max_tokens": 4, "temperature": 0})
                     assert chat["usage"]["completion_tokens"] > 0
-                    print("PASS synthetic prefill/decode, chat and completions:", arch)
+                    # A follow-up that repeats the conversation only processes its new tokens.
+                    first = request(port, "POST", "/v1/completions", {**body, "cache_prompt": True})
+                    follow_up = {**body, "prompt": "abc" + first["choices"][0]["text"] + "xyz"}
+                    cached = request(port, "POST", "/v1/completions", {**follow_up, "cache_prompt": True})
+                    fresh = request(port, "POST", "/v1/completions", {**follow_up, "cache_prompt": False})
+                    live = first["usage"]["total_tokens"] - 1  # The last token was sampled but not processed.
+                    assert cached["timings"]["cache_n"] == live, (arch, live, cached["timings"])
+                    assert fresh["timings"]["cache_n"] == 0, (arch, fresh["timings"])
+                    assert cached["choices"][0]["text"] == fresh["choices"][0]["text"], (arch, cached, fresh)
+                    print("PASS synthetic prefill/decode, chat, completions and follow-up:", arch)
             except BaseException:
                 log.seek(0)
                 print(log.read(), file=sys.stderr)
