@@ -241,3 +241,35 @@ The [indexer cache](les/adaptive-prefill.md#qwen4-35b-a3b-on-apple-silicon)
 retains the FP32 result after RoPE. The single-query Metal test compared
 those keys bit for bit and checked all 2,051 selected cells against a full
 rebuild and sort, including partial tails and an all-tied cutoff.
+
+## Mac mini M1 16 GB, 128K
+
+The [128K harness](../benchmarks/README.md#qwen4-128k-measurement) sends the
+same 127,051-token prompt to a 16 GB Mac mini with a base M1 and asks for
+512 tokens at temperature zero with seed 123 and thinking disabled. Each row
+is one uncached request on a fresh worker with no warmup. All rows used the
+same GGUF shards and expert files and the same configuration: a
+131,072-token window, Q8_0 keys and values, one checkpoint, 3,072-token
+batches, eight threads, 60 protected slots, pipeline mode 2, zero lookahead
+reads, GPU keepalive on and no MTP. The reports are in
+[benchmarks/results](../benchmarks/results/).
+
+| Build | Cold prefill | Decode | Peak physical footprint | Swap after |
+|---|---:|---:|---:|---:|
+| Prebuilt `9de8e77` | 959.47 s (132.4 tok/s) | 9.55 tok/s | 5.48 GB | 1.36 GB |
+| Source build at `3a978ae`, run 1 | 811.16 s (156.6 tok/s) | 12.98 tok/s | 5.66 GB | 0 |
+| Source build at `3a978ae`, run 2 | 791.82 s (160.5 tok/s) | 12.84 tok/s | 5.66 GB | 0 |
+
+Peak physical footprint sums the router and worker lifetime peaks from macOS
+`proc_pid_rusage` in decimal GB. Swap was zero before every run. The
+prebuilt run ended with 1.36 GB of swap in use and both source runs ended
+with none, so the machine was under more memory pressure during the older
+run. One run per build under different pressure does not establish the
+size of the difference between the builds. The two source runs differ by
+2.4% in prefill and 1.1% in decode and returned the same reply SHA-256.
+The prebuilt report did not record a reply hash.
+
+MoEShift's own footprint leaves room on this machine, but the system file
+cache and other applications share the remaining memory. Raising the
+protected slots adds about 47 MB per slot. Check swap after any run that
+changes them.

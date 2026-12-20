@@ -1,0 +1,47 @@
+{
+  "machine": "Apple M1",
+  "installed_ram_bytes": 17179869184,
+  "macos": "27.0.1",
+  "commit": "9de8e77",
+  "binary_sha256": "f2505da7c27f91159183a38e9d32253d87ee5ea87582813414d0c75b5bd13aa1",
+  "context_window": 131072,
+  "model": "qwen4-35b-a3b-rco-gsq-iq3-xxs",
+  "swap_before": "total = 0.00M  used = 0.00M  free = 0.00M  (encrypted)",
+  "usage": {
+    "completion_tokens": 512,
+    "prompt_tokens": 127051,
+    "total_tokens": 127563,
+    "prompt_tokens_details": {
+      "cached_tokens": 0
+    }
+  },
+  "timings": {
+    "cache_n": 0,
+    "prompt_n": 127051,
+    "prompt_ms": 959465.179,
+    "prompt_per_token_ms": 7.551811311992822,
+    "prompt_per_second": 132.41856273764782,
+    "predicted_n": 512,
+    "predicted_ms": 53619.845,
+    "predicted_per_token_ms": 104.726259765625,
+    "predicted_per_second": 9.548703469769448
+  },
+  "wall_s": 1029.1931752910004,
+  "finish_reason": "length",
+  "process_memory": {
+    "router": {
+      "rss": 2179072,
+      "physical": 9962024,
+      "peak": 13517352
+    },
+    "worker": {
+      "rss": 5284872192,
+      "physical": 5461791784,
+      "peak": 5461791784
+    }
+  },
+  "sum_lifetime_peak_footprints_bytes": 5475309136,
+  "swap_after": "total = 2048.00M  used = 1356.62M  free = 691.38M  (encrypted)",
+  "peak_sampled_physical_footprint_bytes": 5470967376,
+  "peak_sampled_rss_bytes": 5282742272
+}
