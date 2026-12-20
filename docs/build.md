@@ -10,11 +10,11 @@ cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF \
   -DLLAMA_OPENSSL=OFF -DLLAMA_BUILD_UI=OFF -DLLAMA_BUILD_APP=OFF \
   -DLLAMA_BUILD_EXAMPLES=OFF -DLLAMA_BUILD_TESTS=ON \
   -DCMAKE_INSTALL_PREFIX="$HOME/.local"
-cmake --build build --target moeshift -j 8
+cmake --build build --target moeshift moeshift-agent -j 8
 cmake --install build --component moeshift
 ```
 
-This installs the executable, default configuration and expert preparation
+This installs the server, the [coding agent](agent.md), default configuration and expert preparation
 sources. Homebrew installs the wizard's Python environment automatically.
 For a source install, activate a Python environment with the GGUF dependencies
 before the first run. Run `~/.local/bin/moeshift` to choose a model and start
@@ -40,6 +40,7 @@ cmake --build build --target test-les-protected-cache test-les-active-ranges \
   test-metal-hc-fusion test-metal-qwen4 test-ssd-rows test-recurrent-reset -j 8
 ctest --test-dir build -R '^(test-les-protected-cache|test-les-active-ranges|test-metal-moe-phases|test-indexer-keys|test-kv-grow|test-metal-hc-fusion|test-metal-qwen4|test-ssd-rows|test-kv-state-compat|test-recurrent-reset)$' --output-on-failure
 PYTHONDONTWRITEBYTECODE=1 python3 tests/test-moeshift-router.py build/bin/moeshift
+PYTHONDONTWRITEBYTECODE=1 python3 tests/test-moeshift-agent.py build/bin/moeshift-agent
 .venv/bin/python tests/test-moeshift-onboarding.py
 .venv/bin/python tests/test-moeshift-inference.py build/bin
 ```

@@ -1,0 +1,102 @@
+# Coding agent
+
+`moeshift-agent` is a small command-line coding agent for the MoEShift server.
+It works on the files in the current directory. It is a separate program, so
+the server itself keeps its single mode.
+
+```sh
+cmake --build build --target moeshift moeshift-agent -j 8
+cd /path/to/project
+/path/to/moeshift/build/bin/moeshift-agent
+```
+
+It reads the same configuration as `moeshift` (`--config` selects another
+file) and uses the first model in it unless `--model` names one. It connects to
+the server on the configured port. If none is running, it starts the `moeshift`
+next to it and stops that server when it exits.
+
+| Input | Effect |
+|---|---|
+| A line of text | Work on it until the model stops calling tools. End a line with `\` to continue on the next one. |
+| `/new` | Start a new conversation. |
+| `/quit` or Ctrl-D | Leave. |
+| Ctrl-C | Stop the current reply or command. |
+
+With a prompt as an argument or on stdin the agent runs once and exits with
+status 0 when the model finished. The reply goes to stdout, everything else to
+stderr. `--no-thinking` skips the thinking before each reply.
+
+## Tools and permissions
+
+The model has `read`, `search`, `edit`, `write` and `bash`. `edit` and `write`
+only change files in the working directory. `bash` asks before each command and
+can do anything your account can. `--yes` turns the question off, so use it
+only in a sandbox or on files you can restore. Without a terminal to ask on,
+commands are refused unless `--yes` is set.
+
+An `AGENTS.md` in the working directory is added to the instructions. It is
+processed at the start of every conversation, so keep it short.
+
+## Rules that follow from the engine
+
+- **The conversation only grows at its end.** Qwen4 has recurrent layers, so
+  the server can't rewind a conversation to an arbitrary point. Messages,
+  thinking and tool calls go back exactly as the model wrote them. There is no
+  automatic summary of old messages.
+- **New text is expensive.** Tool output is limited to 8,000 bytes and `read`
+  to 200 lines per call. Generated text costs the most, so the tools favour
+  small edits over complete files.
+- **Replies are limited** to 4,096 tokens, 1,024 of them for thinking. The
+  server rejects a conversation with a cut-off tool call. The agent leaves such
+  a call out and asks the model to continue in smaller steps.
+- **A conversation stops at 65,536 tokens**, or at the configured `ctx-size`
+  if that is smaller.
+
+The limits are constants at the top of
+[agent.cpp](../tools/agent/agent.cpp) and
+[agent-tools.cpp](../tools/agent/agent-tools.cpp).
+
+## Compared with Pi
+
+The [five tasks](../benchmarks/README.md#coding-agent-tasks) on a 16 GB M1 Mac
+mini with Qwen4-35B-A3B IQ3_XXS, pipeline mode 2 and 60 protected slots. Pi 1.5.0
+ran with its default tools and prompt, thinking on, and no extensions or skills.
+Each row is the mean of three runs of all five tasks, with the range of the total
+time. The first two rows used the same server binary. The last one has the change
+that lets a follow-up
+[continue from the live state](qwen4-coding-performance.md#continue-from-the-live-state):
+
+| Agent | Passed | Total time | Reading | Writing | Tokens read | Tokens written |
+|---|---:|---:|---:|---:|---:|---:|
+| Pi 1.5.0 | 15 of 15 | 738 s (668 to 795) | 199 s | 535 s | 23,518 | 7,053 |
+| `moeshift-agent` | 15 of 15 | 539 s (527 to 549) | 151 s | 384 s | 15,283 | 5,055 |
+| `moeshift-agent`, live state | 15 of 15 | 504 s (472 to 542) | 135 s | 365 s | 12,114 | 4,788 |
+
+In the first two rows, writing the module takes the largest share of the
+difference: 230 s against 381 s. On the other four tasks together the agent
+needed 13% less time. The live state saves reading time. Its effect on the total
+is within the variation between runs, and Pi was not measured with it. Five small
+Python tasks say little about larger projects or other languages.
+
+## Checks
+
+The focused test uses a scripted server and needs no model:
+
+```sh
+python3 tests/test-moeshift-agent.py build/bin/moeshift-agent
+```
+
+[benchmarks/agent-tasks.py](../benchmarks/agent-tasks.py) runs five small coding
+tasks with a real model and records which ones pass, the tokens and the time. It
+takes any agent command, which allows a comparison with other agents:
+
+```sh
+python3 benchmarks/agent-tasks.py --config /path/to/config.json \
+  --name moeshift-agent --work /tmp/agent-run --output /tmp/agent-run.json \
+  -- "$PWD/build/bin/moeshift-agent" --config /path/to/config.json --yes
+```
+
+Each task is a directory in `benchmarks/agent-tasks` with the prompt, the
+files and a hidden check. The runner limits the agent with `sandbox-exec`: it can
+write only to the `--work` directory, connect only to the local server and not
+read common credential locations.

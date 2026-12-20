@@ -66,6 +66,12 @@ starts a localhost server that handles one inference request at a time.
 In OpenCode or another OpenAI-compatible client, set the base URL to
 `http://127.0.0.1:8080/v1` and select the model ID you configured.
 
+## Coding agent
+
+`moeshift-agent` is a small command-line coding agent made for this engine. Run
+it in a project directory: it starts the server if needed, works on the files
+there and asks before it runs shell commands. [Usage and limits](docs/agent.md)
+
 ## Configuration
 
 To adjust memory use or conversation length, edit the JSON configuration and
