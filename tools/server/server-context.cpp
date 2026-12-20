@@ -3153,7 +3153,14 @@ private:
                     int32_t checkpoint_boundary = slot.task->params.n_before_user;
                     if (single_qwen4) {
                         const int32_t tail = slot.task->n_tokens() - 16;
-                        if (checkpoint_boundary <= 0 || checkpoint_boundary > tail ||
+                        const int32_t n_cached = slot.n_prompt_tokens_cache;
+                        if (n_cached > 0 && slot.task->n_tokens() - n_cached <= n_batch &&
+                                (slot.prompt.checkpoints.empty() || n_cached > slot.prompt.checkpoints.back().n_tokens)) {
+                            // The live state is the snapshot: take it before the new tokens
+                            // instead of splitting them. Rewinding repeats at most one batch
+                            // and the checkpoint spacing.
+                            checkpoint_boundary = n_cached;
+                        } else if (checkpoint_boundary <= 0 || checkpoint_boundary > tail ||
                                 tail - checkpoint_boundary > params_base.checkpoint_min_step) {
                             checkpoint_boundary = tail;
                         }
