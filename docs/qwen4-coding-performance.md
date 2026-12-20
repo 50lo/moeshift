@@ -463,3 +463,158 @@ Uncached reads lose the file-cache copies that serve most steady-state
 misses. Requantizing the output matrix or the projections would cut the
 bytes read per token, but it changes the model and its quality was not
 evaluated, so no weights were changed.
+
+## M1 Pro follow-up measurements and next experiments
+
+On a 32 GB M1 Pro, the resident-layer skip and retained decode windows
+improved follow-up generation by 4.7% at 6K and 7.9% near 128K. Both
+Release Metal builds used Qwen4-35B-A3B GSQ-RCO IQ3_XXS, Q8_0 KV, one
+checkpoint, pipeline mode 2, 60 protected slots and zero lookahead reads.
+
+| Initial prompt | Follow-up decode, `3a978ae` → `9a7cd17` | Follow-up inference, before → after | Peak physical footprint, before → after |
+|---|---:|---:|---:|
+| 6,071 tokens | 26.65 → 27.89 tok/s | 37.12 → 35.63 s | 4.27 → 4.35 GB |
+| 127,051 tokens | 23.05 → 24.88 tok/s | 27.13 → 25.47 s | 5.96 → 6.79 GB |
+
+The [follow-up harness](../benchmarks/README.md#qwen4-128k-measurement)
+ran two conversations per build at 6K and one per build at 128K. Each
+follow-up generated 128 tokens. Decode rates use total generated tokens
+divided by total generation time. Follow-up inference time sums prefill
+and generation for the later turns and averages across runs. All replies
+matched their baseline hashes and system swap was zero. Cold prefill
+changed from 15.57 to 15.36 s at 6K and from 372.58 to 369.04 s near 128K.
+
+At 33 tok/s the decode budget is 30.3 ms per token. The measured 6K and
+128K follow-ups take 35.8 and 40.2 ms per token, leaving gaps of 5.5 and
+9.9 ms respectively. The 128K workload needs improvements in both
+context-dependent work and work that runs for every token.
+
+### Refresh the decode profile
+
+The earlier M1 Pro stage profile predates pooled-key reuse, block selection
+in decode and the two expert changes. Capture the first 32–64 tokens of a
+follow-up and a steady stretch after 200 tokens in a longer reply. Compare
+6K, near 64K and near 128K with the same build and settings. Time the
+following separately.
+
+- On the host, measure graph reuse and input setup, the per-layer embedding
+  (PLE) history lookup and SSD row fetch, mask preparation, router handoffs,
+  and logits readback and sampling.
+- On Metal, separate the indexer dot products, cutoff, mask and attention
+  from the recurrent projections and state update, hyper-connections,
+  resident and missing expert phases, and vocabulary projection.
+- On the critical path, count unresolved experts per layer and measure
+  how long demand reads and command submission leave the GPU idle. Keep
+  overlapped I/O and CPU work separate from exposed wait. Use the counters
+  available on this device to distinguish bandwidth, occupancy and
+  execution limits.
+
+Compare candidates with instrumentation off using repeated fixed
+conversations and a coding-agent trace. Record cold prefill, follow-up
+turn time, median and tail token latency, peak router-plus-worker
+footprint and swap. Use the existing 11 GB app footprint target. Compare
+selected cells and reply hashes for changes intended to preserve results.
+
+### Exact changes to try
+
+1. **Read PLE predecessors directly for contiguous text.** PLE needs the
+   previous two tokens, and the current history lookup walks all occupied
+   cells on each step. An isolated traversal of synthetic contiguous
+   caches on this M1 Pro took 0.073 ms at 6K, 0.425 ms near 64K and
+   0.792 ms near 128K (100 timed iterations per size). Use direct reads
+   when the attention cache has a verified position-to-slot mapping and
+   keep the existing lookup for gaps, remapping and duplicate image
+   positions. Time the separate fetch of up to 16 scattered PLE rows per
+   token. If read latency is exposed, test row reuse or cached reads
+   against the current bounded cache and uncached descriptor.
+   [History lookup](../src/llama-kv-cache.cpp#L2668) ·
+   [SSD row reader](../src/llama-ssd-rows.cpp#L125)
+
+2. **Reduce input and attention-mask work on each append.** The
+   contiguous indexer path updates the open pooled block during decode.
+   It also writes the full cell-to-block mapping and block bias each step.
+   Test retaining those inputs or deriving them from the valid prefix and
+   tail. The Q8_0 decode graph constructs a dense mask before the sparse
+   vector attention kernel skips masked rows. Test passing compact
+   selected-tile information directly, with the same visible cells and
+   accumulation order. Scope both paths to layouts with proven cache
+   invariants and test restores and layout changes.
+   [Indexer inputs](../src/llama-memory-hybrid-idx.cpp#L406) ·
+   [Attention mask](../src/models/qwen4exp.cpp#L1027)
+
+3. **Parallelize exact block selection if it still dominates at 128K.**
+   The current Metal selector uses one threadgroup per query and four
+   radix passes. Try a coarse histogram distributed across threadgroups,
+   then refine the cutoff bucket and emit the selected cells. Time dot
+   products and score reduction separately to see whether combining the
+   four head scores and bias before writing results would help. Keep
+   the exact 2,051-cell selection, tie order, visible tail and handling of
+   mixed physical groups. Check whether the extra dispatches pay for
+   themselves at each context length.
+   [Metal selector dispatch](../ggml/src/ggml-metal/ggml-metal-ops.cpp#L450)
+
+4. **Tune the recurrent projections and state updates by shape.** The 30
+   recurrent layers account for 461 MB of packed QKV-and-gate matrices and
+   172 MB of recurrent output matrices. Measure the Q4_K and Q6_K shapes
+   outside the existing Q5_K and IQ4_XS specializations. If the profile
+   shows unused bandwidth or low occupancy, try row tiling and input
+   reuse. If intermediate traffic or dispatches dominate, test fusing
+   adjacent normalization, gating and state-update work. Measure the
+   hyper-connection projections separately from the recurrent block.
+   The 417 MB Q6_K vocabulary projection already took 2.63 ms by itself
+   on this M1 Pro (median of 50 synchronized evaluations after eight
+   warmups, using the actual weight tensor). That is about 159 GB/s of
+   logical weight reads, so profile the live projection and sampling
+   before revisiting its row tiling. If raw logits readback is material,
+   test the existing backend sampler for eligible requests.
+   [Shape dispatch](../ggml/src/ggml-metal/ggml-metal-device.cpp#L932) ·
+   [Sampling and logits readback](../src/llama-context.cpp#L2098) ·
+   [Apple M1 Pro specifications](https://www.apple.com/newsroom/2021/10/introducing-m1-pro-and-m1-max-the-most-powerful-chips-apple-has-ever-built/)
+
+5. **Sweep 60, 96 and 120 protected expert slots.** Keep pipeline mode 2
+   and zero lookahead reads for the sweep. The two larger settings add
+   about 1.7 and 2.8 GB of expert slot storage relative to 60. Check swap
+   and time the start of each follow-up as well as steady decode. Try
+   mode 1 separately if the profile points to prompt staging, measuring
+   the memory effect of its conversation archive. If a few layers
+   account for most exposed reads, compare per-layer cache allocations
+   at the same total byte budget. If partially resident layers spend
+   time launching work for resolved experts, test compacting the missing
+   slots while preserving the original expert reduction order.
+   [Protected slot capacity and memory](les/protected-decode-cache.md#capacity-and-memory)
+
+Treat lower precision for pooled keys, the KV cache or selected weights
+as separate experiments. Start with tensors that account for measured
+traffic and check long-context retrieval and coding quality as well as
+speed. The projection and PLE timings above are isolated diagnostics,
+and their costs cannot be added to predict the end-to-end gain.
+
+### Research references
+
+- **Apple Silicon GPU profiling.** Apple's MacBook Pro Metal talk
+  describes how to distinguish bandwidth stalls and low occupancy.
+  Its GPU timeline guide explains which counter traces to collect.
+  [Metal Compute on MacBook Pro](https://developer.apple.com/videos/play/tech-talks/10580/) ·
+  [Analyzing Apple GPU performance using a visual timeline](https://developer.apple.com/documentation/xcode/analyzing-apple-gpu-performance-using-a-visual-timeline)
+- **Quantized matrix-vector kernels.** Benazir and Lin measure how
+  dequantization and cache behavior affect performance across
+  quantization formats. MLX's Metal source provides a reference for
+  vector loads, row tiling and SIMD reductions. Benchmark the GGUF
+  shapes and formats on M1 Pro before selecting a layout.
+  [Profiling Large Language Model Inference on Apple Silicon](https://arxiv.org/abs/2508.08531) ·
+  [MLX Metal quantized kernels](https://github.com/ml-explore/mlx/blob/main/mlx/backend/metal/kernels/quantized.h)
+- **Flash reads and expert residency.** Apple's work on reuse windows
+  and bundling motivates measuring useful bytes and read locality.
+  MoE-Infinity's activation traces and MoE-CORE's per-layer cache
+  allocation suggest evaluating where another slot saves the most
+  exposed I/O at a fixed capacity.
+  [LLM in a Flash](https://machinelearning.apple.com/research/efficient-large-language) ·
+  [MoE-Infinity](https://arxiv.org/abs/2401.14361) ·
+  [MoE-CORE](https://arxiv.org/abs/2610.01950)
+- **Sparse selection and attention.** FlashInfer shows filtered radix
+  selection with explicit ties and fused index conversion. FlashMLA
+  provides another example of taking selected positions directly into
+  sparse attention. Both are algorithm references for the Metal
+  selector and Q8_0 decode path.
+  [FlashInfer fused top-k](https://docs.flashinfer.ai/generated/flashinfer.top_k_ragged_transform.html) ·
+  [FlashMLA sparse decode](https://github.com/deepseek-ai/FlashMLA#deepseek-sparse-attention-dsa-decoding)
