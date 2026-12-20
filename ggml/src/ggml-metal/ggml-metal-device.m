@@ -1084,6 +1084,7 @@ bool ggml_metal_device_supports_op(ggml_metal_device_t dev, const struct ggml_te
         case GGML_OP_CUSTOM:
             return op->op_params[GGML_MOE_PIPELINE_PARAM] == GGML_QWEN4_CONV ||
                    op->op_params[GGML_MOE_PIPELINE_PARAM] == GGML_QWEN4_STEP ||
+                   op->op_params[GGML_MOE_PIPELINE_PARAM] == GGML_QWEN4_RMS_GATE ||
                    op->op_params[GGML_MOE_PIPELINE_PARAM] == GGML_QWEN4_POOL4 ||
                    op->op_params[GGML_MOE_PIPELINE_PARAM] == GGML_QWEN4_INJECT4 ||
                    op->op_params[GGML_MOE_PIPELINE_PARAM] == GGML_QWEN4_MOE8 ||

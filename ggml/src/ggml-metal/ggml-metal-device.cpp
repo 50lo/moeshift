@@ -937,6 +937,14 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv(ggml_meta
         suffix = "_qwen4";
     }
 
+    if (qwen4 && ne11 == 1 && ne12 == 1 && ne13 == 1 && tsrc1 == GGML_TYPE_F32 &&
+            ggml_metal_device_get_props(ggml_metal_library_get_device(lib))->device_id == GGML_METAL_DEVICE_M1_PRO &&
+            tsrc0 == GGML_TYPE_Q4_K &&
+            ((ne00 == 2048 && ne01 == 12288) || (ne00 == 4096 && ne01 == 2048))) {
+        nr0 = 4;
+        suffix = "_qwen4";
+    }
+
     const int16_t r2 = (int16_t) (ne12 / ne02);
     const int16_t r3 = (int16_t) (ne13 / ne03);
 

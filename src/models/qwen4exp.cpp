@@ -684,6 +684,38 @@ ggml_tensor * llama_model_qwen4exp::graph::build_norm_gated(
         ggml_tensor * weights,
         ggml_tensor * gate,
         int           layer) {
+    if (use_35b_decode() && input->op == GGML_OP_CUSTOM &&
+            input->op_params[GGML_MOE_PIPELINE_PARAM] == GGML_QWEN4_STEP &&
+            input->ne[0] == 128 && input->ne[1] == 32 && input->ne[2] == 1 && input->ne[3] == 1 &&
+            ggml_are_same_shape(input, gate) && ggml_is_contiguous(gate) && gate->type == GGML_TYPE_F32 &&
+            weights->type == GGML_TYPE_F32 && ggml_is_contiguous(weights) &&
+            ggml_is_vector(weights) && weights->ne[0] == 128) {
+        ggml_tensor * inputs[] = { input, gate, weights };
+        auto * result = ggml_custom_4d(ctx0, GGML_TYPE_F32, 128, 32, 1, 1, inputs, 3,
+                [](ggml_tensor * dst, int, int, void *) {
+                    const auto * x = (const float *) dst->src[0]->data;
+                    const auto * z = (const float *) dst->src[1]->data;
+                    const auto * w = (const float *) dst->src[2]->data;
+                    auto * y = (float *) dst->data;
+                    float eps;
+                    memcpy(&eps, dst->op_params + GGML_QWEN4_RMS_GATE_EPS_PARAM, sizeof(eps));
+                    for (int head = 0; head < 32; ++head) {
+                        const int offset = head*128;
+                        double sum = 0.0;
+                        for (int i = 0; i < 128; ++i) sum += x[offset + i]*x[offset + i];
+                        const float scale = 1.0f/std::sqrt(float(sum/128) + eps);
+                        for (int i = 0; i < 128; ++i) {
+                            const int j = offset + i;
+                            const float sigmoid = 1.0f/(1.0f + std::exp(-z[j]));
+                            y[j] = ((x[j]*scale)*w[i])*sigmoid;
+                        }
+                    }
+                }, 1, nullptr);
+        result->op_params[GGML_MOE_PIPELINE_PARAM] = GGML_QWEN4_RMS_GATE;
+        memcpy(result->op_params + GGML_QWEN4_RMS_GATE_EPS_PARAM, &hparams.f_norm_rms_eps, sizeof(float));
+        return result;
+    }
+
     // the one numerical difference from Qwen3.5's GDN: sigmoid output gate, not silu
     ggml_tensor * normalized = build_norm(input, weights, nullptr, LLM_NORM_RMS, layer);
     ggml_tensor * gated = ggml_sigmoid(ctx0, gate);

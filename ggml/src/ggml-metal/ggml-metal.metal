@@ -2700,6 +2700,23 @@ kernel void kernel_qwen4_conv(
     }
 }
 
+// One SIMD group normalizes one 128-value recurrent output head.
+kernel void kernel_qwen4_rms_gate(
+        device const float4 * x,
+        device const float4 * gate,
+        device float4 * out,
+        device const float4 * weights,
+        constant float & eps,
+        uint head [[threadgroup_position_in_grid]],
+        ushort lane [[thread_index_in_simdgroup]]) {
+    const uint i = head*32 + lane;
+    const float4 value = x[i];
+    const float sum = simd_sum(dot(value, value));
+    const float scale = 1.0f/sqrt(sum/128.0f + eps);
+    const float4 sigmoid = 1.0f/(1.0f + exp(-gate[i]));
+    out[i] = ((value*scale)*weights[lane])*sigmoid;
+}
+
 // One SIMD group per state row. Each lane owns four consecutive columns.
 kernel void kernel_qwen4_step(
         device const float * q, device const float * k, device float * out,
@@ -8406,7 +8423,7 @@ void kernel_mul_mv_q4_K_f32_impl(
     }
 }
 
-[[host_name("kernel_mul_mv_q4_K_f32")]]
+template<int rows>
 kernel void kernel_mul_mv_q4_K_f32(
         constant ggml_metal_kargs_mul_mv & args,
         device const char * src0,
@@ -8416,8 +8433,12 @@ kernel void kernel_mul_mv_q4_K_f32(
         ushort tiisg[[thread_index_in_simdgroup]],
         ushort sgitg[[simdgroup_index_in_threadgroup]]) {
 
-    kernel_mul_mv_q4_K_f32_impl<N_R0_Q4_K, constant ggml_metal_kargs_mul_mv &>(args, src0, src1, dst, nullptr, tgpig, tiisg, sgitg);
+    kernel_mul_mv_q4_K_f32_impl<rows, constant ggml_metal_kargs_mul_mv &>(args, src0, src1, dst, nullptr, tgpig, tiisg, sgitg);
 }
+
+typedef decltype(kernel_mul_mv_q4_K_f32<N_R0_Q4_K>) kernel_mul_mv_q4_K_f32_t;
+template [[host_name("kernel_mul_mv_q4_K_f32")]] kernel kernel_mul_mv_q4_K_f32_t kernel_mul_mv_q4_K_f32<N_R0_Q4_K>;
+template [[host_name("kernel_mul_mv_q4_K_f32_qwen4")]] kernel kernel_mul_mv_q4_K_f32_t kernel_mul_mv_q4_K_f32<4>;
 
 template<int nr0, typename args_t>
 void kernel_mul_mv_q5_K_f32_impl(

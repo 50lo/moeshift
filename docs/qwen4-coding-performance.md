@@ -601,23 +601,12 @@ selected cells and reply hashes for changes intended to preserve results.
    themselves at each context length.
    [Metal selector dispatch](../ggml/src/ggml-metal/ggml-metal-ops.cpp#L450)
 
-4. **Tune the recurrent projections and state updates by shape.** The 30
-   recurrent layers account for 461 MB of packed QKV-and-gate matrices and
-   172 MB of recurrent output matrices. Measure the Q4_K and Q6_K shapes
-   outside the existing Q5_K and IQ4_XS specializations. If the profile
-   shows unused bandwidth or low occupancy, try row tiling and input
-   reuse. If intermediate traffic or dispatches dominate, test fusing
-   adjacent normalization, gating and state-update work. Measure the
-   hyper-connection projections separately from the recurrent block.
-   The 417 MB Q6_K vocabulary projection already took 2.63 ms by itself
-   on this M1 Pro (median of 50 synchronized evaluations after eight
-   warmups, using the actual weight tensor). That is about 159 GB/s of
-   logical weight reads, so profile the live projection and sampling
-   before revisiting its row tiling. If raw logits readback is material,
-   test the existing backend sampler for eligible requests.
-   [Shape dispatch](../ggml/src/ggml-metal/ggml-metal-device.cpp#L932) ·
-   [Sampling and logits readback](../src/llama-context.cpp#L2098) ·
-   [Apple M1 Pro specifications](https://www.apple.com/newsroom/2021/10/introducing-m1-pro-and-m1-max-the-most-powerful-chips-apple-has-ever-built/)
+4. **Attribute the gaps between Metal passes.** The recurrent-projection
+   profile below found 4.3–4.9 ms per token between passes. Group those
+   gaps by layer and expert residency, then identify time exposed by
+   command submission, synchronization and demand reads. If raw logits
+   readback is material, test the existing backend sampler for eligible
+   requests. [Sampling and logits readback](../src/llama-context.cpp#L2098)
 
 5. **Follow up on the protected-slot sweep.** Try mode 1 separately if
    the profile points to prompt staging, measuring
@@ -662,6 +651,44 @@ including prefill, fell from 14.54 s at 60 slots to 13.91 s at 120 slots
 7.2% over tokens 65–256. For this workload, 120 slots is the choice for
 inference speed within the measured memory budget. 60 slots gives more
 memory headroom.
+
+### Recurrent projections on the M1 Pro
+
+Against `d8303f7`, four-row Q4_K tiling on the M1 Pro and a fused
+single-token recurrent output gate improved follow-up decode by **0.88%**
+on a 5,551-token coding replay. The Q4_K tiling is limited to the measured
+2,048 × 12,288 QKV-and-gate and 4,096 × 2,048 output projections. The gate
+kernel combines RMS normalization, learned scaling and sigmoid gating.
+Four-row Q6_K tiling increased isolated output-projection time from 46.13
+to 51.00 µs, so the measured build kept the existing Q6_K kernel.
+
+Both Release Metal builds used the same Qwen4-35B-A3B GSQ-RCO IQ3_XXS
+weights and packed experts, a 65,536-token slot, Q8_0 KV, pipeline mode 2,
+120 protected slots and zero lookahead reads. Each replay included two
+tool-sized follow-ups, with 256 generated tokens per turn. The short
+comparison uses the medians of three interleaved runs per build. The
+43,855-token comparison is one run per build.
+
+| Starting prompt | Follow-up decode, before → after | Follow-up inference, before → after | Peak physical footprint, before → after |
+|---|---:|---:|---:|
+| 5,551 tokens | 28.914 → 29.169 tok/s | 28.477 → 28.338 s | 7.241 → 7.237 GB |
+| 43,855 tokens | 27.576 → 27.804 tok/s | 30.562 → 30.457 s | 8.274 → 8.267 GB |
+
+Follow-up inference includes prefill and decode for both follow-ups.
+Every reply hash and per-turn token count matched, and each follow-up
+reused its live prefix. Cold prefill differed by about 0.03 s at each
+length, and swap stayed at zero. The isolated kernel checks also matched
+bit for bit. A single streaming pair showed median token intervals of
+33.849 → 33.634 ms and p95 intervals of 36.870 → 36.667 ms.
+
+In the baseline trace, coarse timestamps on the original compute passes
+showed 28.1–28.3 ms/token in GPU passes and 4.3–4.9 ms/token between passes.
+Estimated exposed demand-read wait was about 1 ms/token. Host router
+polling overlapped GPU execution. Fine timestamps added pass boundaries
+and substantially slowed the run. In that instrumented comparison the
+fused gate reduced its stage from 0.54 to 0.14 ms/token, and the recurrent
+state update stayed around 0.65 ms/token. Use the probe-free comparison for
+the combined speedup and the fine trace to locate work.
 
 ### Research references
 

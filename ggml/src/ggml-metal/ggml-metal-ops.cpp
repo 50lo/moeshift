@@ -393,12 +393,13 @@ static int ggml_metal_op_encode_impl(ggml_metal_op_t ctx, int idx) {
             {
                 const int kind = node->op_params[GGML_MOE_PIPELINE_PARAM];
                 GGML_ASSERT(kind == GGML_QWEN4_CONV || kind == GGML_QWEN4_STEP || kind == GGML_QWEN4_INJECT4 ||
-                            kind == GGML_QWEN4_POOL4 || kind == GGML_QWEN4_QSA4 ||
+                            kind == GGML_QWEN4_POOL4 || kind == GGML_QWEN4_QSA4 || kind == GGML_QWEN4_RMS_GATE ||
                             kind == GGML_QWEN4_MIX4 || kind == GGML_QWEN4_MOE8 ||
                             kind == GGML_QWEN4_BLOCK_SCORE || kind == GGML_QWEN4_BLOCK_SELECT ||
                             kind == GGML_QWEN4_SPARSE_MASK || kind == GGML_QWEN4_SPARSE_GQA);
                 const char * name = kind == GGML_QWEN4_CONV ? "kernel_qwen4_conv" :
                                     kind == GGML_QWEN4_STEP ? "kernel_qwen4_step" :
+                                    kind == GGML_QWEN4_RMS_GATE ? "kernel_qwen4_rms_gate" :
                                     kind == GGML_QWEN4_INJECT4 ? "kernel_qwen4_inject4" :
                                     kind == GGML_QWEN4_MOE8 ? (node->src[2] ? "kernel_qwen4_merge8" : "kernel_qwen4_moe8") :
                                     kind == GGML_QWEN4_MIX4 ? "kernel_qwen4_mix4" :
@@ -419,6 +420,10 @@ static int ggml_metal_op_encode_impl(ggml_metal_op_t ctx, int idx) {
                     ggml_metal_encoder_set_buffer(ctx->enc, ggml_metal_get_buffer_id(node->src[3]), 4);
                     ggml_metal_encoder_set_bytes(ctx->enc, params, sizeof(params), 5);
                     ggml_metal_encoder_dispatch_threadgroups(ctx->enc, 64, (node->ne[1] + 3)/4, 1, 128, 1, 1);
+                } else if (kind == GGML_QWEN4_RMS_GATE) {
+                    ggml_metal_encoder_set_buffer(ctx->enc, ggml_metal_get_buffer_id(node->src[2]), 3);
+                    ggml_metal_encoder_set_bytes(ctx->enc, node->op_params + GGML_QWEN4_RMS_GATE_EPS_PARAM, sizeof(float), 4);
+                    ggml_metal_encoder_dispatch_threadgroups(ctx->enc, 32, 1, 1, 32, 1, 1);
                 } else if (kind == GGML_QWEN4_STEP) {
                     for (int i = 2; i < 6; ++i) {
                         ggml_metal_encoder_set_buffer(ctx->enc, ggml_metal_get_buffer_id(node->src[i]), i + 1);
