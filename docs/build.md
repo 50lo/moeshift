@@ -17,8 +17,7 @@ cmake --install build --component moeshift
 This installs the server, the [coding agent](agent.md), default configuration and expert preparation
 sources. Homebrew installs the wizard's Python environment automatically.
 For a source install, activate a Python environment with the GGUF dependencies
-before the first run. Run `~/.local/bin/moeshift` to choose a model and start
-the server. Future launches use the saved configuration directly.
+before the first run. Run `~/.local/bin/moeshift` to set up Qwen4 and start the server. Future launches use the saved configuration directly.
 
 For preparation from the source checkout:
 
@@ -54,25 +53,21 @@ python3 tests/test-moeshift-parent.py build/bin/moeshift "$HOME/.config/moeshift
 
 ## Additional tools
 
-See [supported models and tools](supported-architectures.md) to choose a tool
-for your task. Build the additional executables with:
+To build the standalone completion and image tools for local diagnosis:
 
 ```sh
-cmake --build build --target llama-cli llama-completion llama-mtmd-cli \
-  llama-tts-server -j 8
+cmake --build build --target llama-completion llama-mtmd-cli -j 8
 ```
 
-For embedding and diffusion examples, configure with the existing
-`-DLLAMA_BUILD_EXAMPLES=ON`, then build `llama-embedding` and `llama-diffusion`.
-To check CPU-only builds on Apple Silicon, use a separate build directory with
-`-DGGML_METAL=OFF`. SSD expert streaming continues to require Metal.
+See the [Qwen4 image setup](../configs/README.md#images-with-qwen4) for the
+matching projector. A separate build with `-DGGML_METAL=OFF` can exercise
+CPU-only paths. SSD expert streaming requires Metal.
 
-The onboarding and synthetic inference checks require the gguf-py Python dependencies. The
-inference check creates temporary synthetic dense Llama, Qwen3 MoE and Mamba
-GGUFs, checks chat/completions with CPU and requested GPU offload, and removes
-the files when done. Pass a reference `llama-completion` executable as a second
-argument to compare deterministic output against upstream. Synthetic checks
-verify execution, not trained-model quality or performance.
+The offline inference check creates a temporary synthetic Qwen4 GGUF with
+full and recurrent attention layers. It verifies chat, completions and
+live follow-up reuse with CPU and requested GPU offload, then removes the
+fixture. Pass a reference `llama-completion` executable as a second
+argument to compare deterministic output. The test uses generated weights.
 
 `tests/test-kv-state-compat.hex` contains one baseline M-RoPE cell (position 5,
 spatial x=7/y=11, sequence 0) and F32 K/V rows. It was accepted and reproduced

@@ -50,10 +50,10 @@ class OnboardingTest(unittest.TestCase):
         with patch("sys.stdin", stream):
             for keys, selected in ((b"\n", 0), (b"2\x1b[B\x1b[B\x1bOA\n", 1), (b"\x1b[A\n", 2)):
                 os.write(master, keys)
-                self.assertEqual(setup.choose("Model", ["Flash", "Qwen", "Manual"]), selected)
+                self.assertEqual(setup.choose("Model", ["First", "Second", "Manual"]), selected)
                 self.assertEqual(termios.tcgetattr(slave)[3] & input_flags, previous)
             with patch("os.read", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
-                setup.choose("Model", ["Flash", "Qwen"])
+                setup.choose("Model", ["First", "Second"])
             self.assertEqual(termios.tcgetattr(slave)[3] & input_flags, previous)
         self.assertIn("› Manual", self.log.getvalue())
 
@@ -162,23 +162,8 @@ class OnboardingTest(unittest.TestCase):
         self.assertEqual(args["model"], str(managed / preset.local_name(0)))
         self.assertEqual(args["moe-experts"], str(managed / "experts"))
 
-    def test_inkling_menu_order_and_default_config(self):
-        self.assertEqual([p.arch for p in setup.PRESETS], ["qwen4exp", "qwen4exp", "inkling2_loop"])
-        preset = self.fixture(2)
-        model = self.source / preset.files[0][0]
-        self.mock("onboarding.can_resolve", return_value=False)
-        self.mock("onboarding.download", side_effect=AssertionError("offline"))
-        with patch("onboarding.choose", return_value=2) as menu, patch("builtins.input", return_value=str(model)):
-            self.assertTrue(setup.wizard(self.config, False))
-        self.assertIn("Inkling-2-Mini", menu.call_args.args[1][2])
-        expected = json.loads((ROOT / "configs/inkling-2-mini.json").read_text())
-        folder = self.home / ".moeshift/models" / preset.alias / "experts"
-        expected["models"][preset.alias]["args"].update({"model": str(model), "moe-experts": str(folder)})
-        self.assertEqual(json.loads(self.config.read_text()), expected)
-        self.assertTrue((folder / "manifest.json").is_file())
-
     def test_wrong_preset_and_space(self):
-        preset = self.fixture(-1)
+        preset = self.fixture(0)
         path = self.source / preset.files[0][0]
         with self.assertRaisesRegex(ValueError, "architecture"):
             setup.validate_shard(path, replace(preset, arch="wrong"), 0)
@@ -259,12 +244,12 @@ print("reconstructing file: 50%|###| 4.10kB / 8.20kB", flush=True)
                     self.assertEqual((folder / name).read_bytes(), (self.source / name).read_bytes())
 
     def test_temporary_hf_install_failure_cleanup(self):
-        preset = self.fixture(-1)
+        preset = self.fixture(0)
         dest = self.home / "library"
         dest.mkdir()
         responses = []
-        for remote, _ in preset.files:
-            response = BytesIO((self.source / Path(remote).name).read_bytes())
+        for i in range(len(preset.files)):
+            response = BytesIO((self.source / preset.local_name(i)).read_bytes())
             response.status = 200
             responses.append(response)
         with patch("shutil.which", return_value=None), patch("onboarding.choose", side_effect=[0, 0]), \
@@ -273,8 +258,8 @@ print("reconstructing file: 50%|###| 4.10kB / 8.20kB", flush=True)
             setup.download(preset, dest)
         temporary = Path(run.call_args_list[0].args[0][-1])
         self.assertFalse(temporary.exists())
-        for remote, _ in preset.files:
-            name = Path(remote).name
+        for i in range(len(preset.files)):
+            name = preset.local_name(i)
             self.assertEqual((dest / name).read_bytes(), (self.source / name).read_bytes())
 
     def test_interrupted_transfer_keeps_partial(self):

@@ -1,5 +1,5 @@
 {
-  "model": "qwen-3.8-flash-next-rco-gsq-iq3-xxs",
+  "model": "qwen4-35b-a3b-rco-gsq-iq3-xxs",
   "messages": [
     {
       "role": "user",

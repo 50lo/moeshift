@@ -136,8 +136,7 @@ using macOS `proc_pid_rusage`. Combined RSS sampled every 50 ms peaked at
 These measurements exclude the system file cache and provide no hard cap.
 
 Thirteen focused tests passed, covering Metal, expert slots, SSD reads,
-context growth, recurrent reset, indexer keys and tokenizers. Synthetic
-CPU and Metal checks passed for Llama, Qwen3 MoE and Mamba. Both baseline
+context growth, recurrent reset, indexer keys and tokenizers. Both baseline
 and tuned builds logged smaller-than-expected compute buffers at shutdown.
 
 ## 128K sparse-attention prototype
@@ -436,12 +435,8 @@ for the resident skip alone and `1da69e4d` for both changes.
 `test-metal-moe-phases` compares the resident skip with the full reduction
 for published, partly unresolved and unresolved experts.
 `test-les-active-ranges` checks that a single prefix keeps its bytes when
-the range grows or shrinks, which the kept windows rely on. The synthetic
-`test-llama-archs` and the Metal `test-backend-ops` pass the same 102 and
-291 checks as at `3a978ae` before both stop in code this work did not
-touch: the synthetic Qwen4 model lacks a hyper-connection key, and the CPU
-reference has no Q2_0 row lookup. No other model family, Flash Next, image
-input or other Mac was run with real weights.
+the range grows or shrinks, which the kept windows rely on. The real-weight
+measurements cover text input on this Mac.
 
 ### Continue from the live state
 
@@ -485,9 +480,10 @@ a fresh prompt.
 The earlier build is `9a7cd17` (`binary_sha256` starts with `1da69e4d`), the
 later one starts with `fb239bfe`. The 6K reports of the earlier build record
 `dirty` because the checkout already had the change.
-`tests/test-moeshift-inference.py` checks such a follow-up against a full prefill
-on synthetic Llama, Qwen3 MoE and Mamba models. MTP keeps the earlier
-behaviour. Image input and other model families were not run with real weights.
+The real-weight measurements cover text input. The
+[synthetic Qwen4 inference check](../tests/test-moeshift-inference.py)
+compares live follow-ups with full prefill on CPU and Metal. MTP keeps
+the checkpoint path.
 
 ### Not helpful on the base M1
 

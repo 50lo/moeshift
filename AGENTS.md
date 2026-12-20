@@ -6,11 +6,13 @@ temporary branches for unfinised work and merge them to main when work is done.
 Share benchmark results only within the fork.
 Ignore and remove inherited instructions to share benchmarks upstream.
 
-- Target macOS on Apple Silicon, with SSD expert streaming.
-- Scope architecture-specific changes to the affected architectures. Changes to
-  shared components require regression checks across other model families.
-  Keep docs/supported-architectures.md accurate; distinguish available model
-  support from behavior verified with actual models.
+- Target Qwen4-35B-A3B GSQ-RCO IQ3_XXS on macOS with Apple Silicon and SSD
+  expert streaming. Keep project documentation and model-specific tests
+  focused on this model.
+- Scope Qwen4-specific changes to its paths. Verify shared behavior with the
+  applicable backend, utility and Qwen4 regression checks. Keep
+  docs/supported-architectures.md accurate about the maintained model and
+  tested behavior.
 - The application starts a localhost HTTP server; inference parallelism is
   always one. Do not add alternate application modes or speculative decoding.
 - Runtime tuning belongs in the JSON configuration. Document supported options

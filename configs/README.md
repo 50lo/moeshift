@@ -1,61 +1,18 @@
 # MoEShift configuration
 
-The wizard uses the following SSD presets. The [standard template](moeshift.json)
-contains the Qwen profiles. The [Inkling template](inkling-2-mini.json) is also
-available as a standalone config.
-
-| Model ID and alias | Prefill slots | Protected slots per layer or visit |
-|---|---:|---:|
-| `qwen4-35b-a3b-rco-gsq-iq3-xxs` | 256 | 6 |
-| `qwen-3.8-flash-next-rco-gsq-iq3-xxs` | 512 | 24 |
-| `inkling-2-mini` | 128 | 6 |
-
-## Ordinary GGUF models
-
-To use a [supported model](../docs/supported-architectures.md) without SSD
-expert streaming, add its GGUF path and alias to the configuration:
-
-```json
-{
-  "host": "127.0.0.1",
-  "port": 8080,
-  "models": {
-    "my-model": {
-      "args": {"model": "/path/to/model.gguf", "alias": "my-model"}
-    }
-  }
-}
-```
-
-The `env` object and `moe-experts` are optional. Other generic arguments in the
-reference below remain available. Omit `moe-prefill-bank`, `moe-decode-bank`,
-`prefill-max-tokens` and expert runtime `env` settings for ordinary model configurations;
-they are rejected without `moe-experts`. Loading directly from GGUF uses the standard defaults
-unless a generic argument is explicitly configured; it does not enable adaptive
-expert banks, growing KV buffers or the GPU keepalive.
-
-Both kinds of model configurations can coexist under `models`. Existing SSD model configurations need
-no migration. Architecture comes from the GGUF, not the alias: `moe-experts`
-requires `qwen4exp`, `qwen35moe` or `inkling2_loop` and a matching manifest. Invalid experts cause
-an error; the server never silently switches to ordinary loading.
-Qwen models may also use ordinary loading by omitting the expert settings.
-A full Qwen model may require substantially more memory than its SSD model configuration.
-
-See [architectures and verification status](../docs/supported-architectures.md).
-The wizard prepares experts for the three presets. Use the manual setup steps
-below to configure a model outside the wizard.
+Select Qwen4-35B-A3B GSQ-RCO IQ3_XXS in the wizard to prepare its
+SSD-streamed expert files. Its model ID and alias are
+`qwen4-35b-a3b-rco-gsq-iq3-xxs`. The wizard starts with 256 prefill slots
+and 6 extra protected slots per decode layer. See the
+[verified model behavior](../docs/supported-architectures.md).
 
 ## Manual setup
 
-1. Download the GGUF for your model, keeping all shards together. If you
-   already prepared experts for that exact GGUF, skip to step 3.
+1. Download the [Qwen4 IQ3_XXS first shard][qwen4-model] and
+   [BF16 n-gram table][qwen4-ngram]. If you already prepared experts for
+   that exact GGUF, skip to step 3.
 
-   | Tested model | GGUF downloads |
-   |---|---|
-   | ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF · IQ3_XXS | [Shard 1][qwen4-model] and [BF16 n-gram table][qwen4-ngram] |
-   | ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-GGUF · IQ3_XXS | [Shard 1](https://huggingface.co/ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-GGUF/resolve/main/IQ3_XXS/Qwen3.8-Flash-Next-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf?download=true) and [shard 2](https://huggingface.co/ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-GGUF/resolve/main/IQ3_XXS/Qwen3.8-Flash-Next-GSQ-RCO-IQ3_XXS-00002-of-00002.gguf?download=true) |
-
-   For Qwen4, name the BF16 table `Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00002-of-00002.gguf`
+   Name the BF16 table `Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00002-of-00002.gguf`
    and put it next to shard 1. The setup wizard handles this naming when it
    downloads the files or uses a local copy.
 
@@ -79,7 +36,7 @@ below to configure a model outside the wizard.
    open -e "${XDG_CONFIG_HOME:-$HOME/.config}/moeshift/config.json"
    ```
 
-   Under `models`, find your model ID from the table above. In its `args`,
+   Under `models`, find `qwen4-35b-a3b-rco-gsq-iq3-xxs`. In its `args`,
    replace `model` with the full GGUF path and `moe-experts` with the full path
    to the folder containing `manifest.json`. Use actual paths in JSON:
    `~` and `$HOME` are shell shortcuts and are not expanded there.
@@ -218,17 +175,17 @@ The policy scores actual router demand with a 32-step half-life.
 | `args.spec-type` | Defaults to `none`. Only an explicit `draft-mtp` enables [MTP verification](../docs/les/qwen4-verification.md) on Qwen4 with an appended prediction block. This requires extra worker memory. |
 | `args.alias` | Model ID; must equal its key under `models` |
 | `args.ctx-size`, `args.ctx-checkpoints` | `65536` tokens; `1` checkpoint |
-| `args.threads` | `8` CPU threads for Qwen4 and Inkling, `10` for Flash Next |
+| `args.threads` | `8` CPU threads |
 | `args.prefill-max-tokens` | `3072` tokens per prefill microbatch |
-| `args.moe-prefill-bank`, `args.moe-decode-bank` | `256` for Qwen4, `512` for Flash Next and `128` for Inkling. Larger prefill banks use more RAM. All presets retain `0` shared slots during decode. |
+| `args.moe-prefill-bank`, `args.moe-decode-bank` | `256` prefill slots, `0` shared slots during decode. Larger prefill banks use more RAM. |
 | `args.n-gpu-layers`, `args.flash-attn` | `99`, `on`; expert execution requires Metal |
 | `args.cache-type-k`, `args.cache-type-v` | `q8_0` KV quantization; the Qwen4Exp indexer stores keys only |
 | `args.no-mmap` | `false` for Qwen4 to enable [selective weight mapping](#selective-weight-mapping) on Apple Silicon; `true` to disable mapping. |
 | `env.LLAMA_MOE_DECODE_WINDOW` | `12` decode slots per layer |
-| `env.LLAMA_MOE_PROTECTED_SLOTS` | `6` extra slots for Qwen4 and Inkling, `24` for Flash Next. [Packed Qwen4](../docs/les/protected-decode-cache.md#slot-ownership) also assigns four base slots to the protected tier when enabled. Larger values use more RAM and can reduce SSD reads. Set to `0` to disable the protected tier. |
+| `env.LLAMA_MOE_PROTECTED_SLOTS` | `6` extra slots. [Packed Qwen4](../docs/les/protected-decode-cache.md#slot-ownership) also assigns four base slots to the protected tier when enabled. Larger values use more RAM and can reduce SSD reads. Set to `0` to disable the protected tier. |
 | `env.LLAMA_MOE_LOOKAHEAD_PREFETCH` | `1`; enable predictive expert reads |
 | `env.LLAMA_MOE_LOOKAHEAD_PREFETCH_DEPTH`, `env.LLAMA_MOE_PREFETCH_READ` | Reserve `3` prefetch slots and read at most `2` experts. [Qwen4-35B-A3B](../docs/les/protected-decode-cache.md#slot-ownership) ranks eight candidates and skips cache hits. |
-| `env.LLAMA_MOE_PREFILL_PIPELINE` | `0` disables pipelining, `1` overlaps prefill reads with computation (default), `2` enables [cached reads for packed Qwen4](#repeated-coding-requests-on-a-32-gb-mac). Other presets treat `2` as `1`. |
+| `env.LLAMA_MOE_PREFILL_PIPELINE` | `0` disables pipelining, `1` overlaps prefill reads with computation (default), `2` enables [cached reads for packed Qwen4](#repeated-coding-requests-on-a-32-gb-mac). |
 | `env.LLAMA_GPU_KEEPALIVE` | `1`; keep the GPU active while the worker exists; `0` disables it |
 | `env.LLAMA_MOE_QUIET` | `1` suppress expert diagnostics; `0` enables them. |
 

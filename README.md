@@ -53,15 +53,10 @@ git clone https://github.com/50lo/moeshift.git
 cd moeshift
 ```
 
-Choose a model on first launch. The first preset uses the same Qwen4
-quantization as the demo. MoEShift downloads the model, prepares the files and
-starts a localhost server that handles one inference request at a time.
-
-| Setup wizard preset | Free SSD space | Model ID |
-|---|---:|---|
-| Qwen4-35B-A3B · GSQ-RCO IQ3_XXS | 70 GB | `qwen4-35b-a3b-rco-gsq-iq3-xxs` |
-| Qwen 3.8 Flash Next (125B) | 120 GB | `qwen-3.8-flash-next-rco-gsq-iq3-xxs` |
-| Inkling 2 Mini (26B) | 34 GB | `inkling-2-mini` |
+On first launch, choose Qwen4-35B-A3B GSQ-RCO IQ3_XXS and allow 70 GB of
+free SSD space. MoEShift downloads the model, prepares the expert files
+and starts a localhost server that handles one inference request at a time.
+The model ID is `qwen4-35b-a3b-rco-gsq-iq3-xxs`.
 
 In OpenCode or another OpenAI-compatible client, set the base URL to
 `http://127.0.0.1:8080/v1` and select the model ID you configured.
@@ -77,8 +72,7 @@ there and asks before it runs shell commands. [Usage and limits](docs/agent.md)
 To adjust memory use or conversation length, edit the JSON configuration and
 restart MoEShift. [Configuration reference](configs/README.md)
 
-All three wizard presets support SSD streaming. Other supported GGUF models can load directly
-and have different memory requirements. [Supported models](docs/supported-architectures.md) ·
+See the [maintained model and verified workflows](docs/supported-architectures.md) ·
 [Architecture](docs/architecture.md)
 
 ## Credits and license
@@ -87,9 +81,8 @@ MoEShift builds on [tc-mb/llama.cpp-omni](https://github.com/tc-mb/llama.cpp-omn
 [llama.cpp](https://github.com/ggml-org/llama.cpp) and
 [ggml](https://github.com/ggml-org/ggml).
 
-ISTA-DASLab publishes the [Qwen4](https://huggingface.co/ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF)
-and [Flash Next](https://huggingface.co/ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-GGUF)
-GSQ-RCO quantizations used by the wizard.
+ISTA-DASLab publishes the [Qwen4 GSQ-RCO quantization](https://huggingface.co/ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF)
+used by the wizard.
 
 Original Git history and copyright notices are retained. See [LICENSE](LICENSE)
 and the bundled third-party licenses. Model weights retain their own licenses.

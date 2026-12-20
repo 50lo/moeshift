@@ -5,34 +5,19 @@ separates the memory needed to execute selected experts from the storage needed 
 
 The public application is a localhost HTTP server. One model worker owns the
 inference resources, and one inference request runs at a time. The JSON
-configuration contains a model configuration for each tested model.
+configuration contains the model configuration.
 
 ## Supported LLM architectures
 
-See [supported models and tools](supported-architectures.md) for model availability
-and verification status. The table below describes the architectures optimized
-for SSD streaming. Other GGUF models use the standard inference path in the same
-localhost server.
+The maintained model, Qwen4-35B-A3B, uses the `qwen4exp` GGUF architecture
+and a graph with hybrid attention, hyper-connections, a sparse-attention
+indexer and a per-layer embedding table. The runtime streams prepared experts
+from SSD using adaptive phase changes, mixed-quantization prefill banks,
+protected decode caching and Metal resident/missing execution. Qwen4 skips
+its appended prediction block by default.
 
-| GGUF architecture | Models | Model-specific graph |
-|---|---|---|
-| `qwen4exp` | Qwen4-35B-A3B, Qwen 3.8 Flash Next | Hybrid attention, hyper-connections, sparse-attention indexer and optional PLE |
-| `qwen35moe` | Legacy Qwen profiles | Hybrid attention with standard residual connections and RMS normalization |
-| `inkling2_loop` | Inkling 2 Mini | Block attention residuals, relative-position attention, short convolutions and a three-pass loop |
-
-The three architectures share expert loading, mixed-quantization prefill banks, adaptive phase
-changes, protected decode caching and Metal resident/missing execution.
-Qwen4 skips its appended prediction block by default.
-Inkling uses 48 successive layer visits over 24 physical blocks. The repeated
-visits share source weights and decode windows. Each visit keeps its own KV
-cache and convolution state.
-The looped graph adapts the llama.cpp Inkling changes, and the Metal
-NVFP4 kernels adapt the upstream implementation for the bundled ggml backend.
-[Inkling 2 model](https://github.com/ggml-org/llama.cpp/pull/32217) ·
-[Looped layers](https://github.com/ggml-org/llama.cpp/pull/32694) ·
-[NVFP4 on Metal](https://github.com/ggml-org/llama.cpp/pull/20060)
-Tested quantizations and measurements are listed in the [README](../README.md#tests-and-benchmarks);
-other models using these architecture names have not been validated.
+See [verified workflows](supported-architectures.md) and
+[model benchmarks](../README.md#tests-and-benchmarks).
 
 ## 1. Foundations and design boundaries
 
@@ -255,13 +240,10 @@ output and the updated state.
 Prefill processes prompt microbatches using a shared expert bank. Decode uses
 smaller expert windows to limit the memory required for token generation.
 
-Qwen4 uses 256 prefill slots, Flash Next uses 512 and Inkling uses 128.
-Decode retains zero shared slots. Each layer or loop visit budgets 15 base
-slots plus 6 extra slots for Qwen4 and Inkling, or 24 extra slots for Flash Next.
-Packed Qwen4 uses 11 recent and 10 protected slots with the default settings.
-
-Inkling combines the 21-slot budgets of repeated visits into one 63-slot
-window per looped block. Later visits use resident experts directly. See the
+The Qwen4 preset uses 256 shared prefill slots and retains zero shared slots
+during decode. Each layer gets 15 base decode and prefetch slots plus six
+extra protected slots. The packed layout uses 11 recent and 10 protected
+slots at that setting. See the
 [protected decode cache](les/protected-decode-cache.md#slot-ownership).
 
 ### Demand-LRFU policy

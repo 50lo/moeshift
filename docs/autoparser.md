@@ -106,14 +106,14 @@ Standard OpenAI-style:
 </tool_call>
 ```
 
-Mistral Nemo with array wrapper:
+JSON calls with an array wrapper:
 
 ```json
 [TOOL_CALLS]
 [{"name": "calculate", "arguments": {"expr": "2+2"}}]
 ```
 
-Function name as JSON key (Apertus style):
+Function name as JSON key:
 
 ```json
 {"get_weather": {"location": "Paris"}}
@@ -154,7 +154,7 @@ MiniMax:
 
 **Examples**:
 
-Qwen/Hermes XML format:
+XML-style tool format:
 
 ```xml
 <function=get_weather>
@@ -350,13 +350,9 @@ Classification logic:
 
 ### Workarounds
 
-A workaround array in `common/chat-diff-analyzer.cpp` applies post-hoc patches after analysis. Each workaround is a lambda that inspects the template source and overrides analysis results. Current workarounds:
-
-1. **Old Qwen/DeepSeek thinking templates** — source contains `content.split('</think>')` but not `<SPECIAL_12>`: sets `reasoning.mode = TAG_BASED` with `<think>`/`</think>` markers if no reasoning was detected
-2. **Granite 3.3** — source contains specific "Write your thoughts" text: forces `TAG_BASED` reasoning with `<think>`/`</think>` and `WRAPPED_WITH_REASONING` content with `<response>`/`</response>`
-3. **Cohere Command R+** — source contains `<|CHATBOT_TOKEN|>`: sets `ALWAYS_WRAPPED` content mode if no content start is already set
-4. **Functionary 3.1** — source contains `set has_code_interpreter`: forces `PLAIN` content, specific `per_call_start/end`, clears preserved tokens to only keep Functionary-specific markers
-5. **DeepSeek-R1-Distill-Qwen** — source contains `tool▁calls▁begin` markers: overrides tool section/per-call markers with the correct Unicode block characters
+The workaround array in `common/chat-diff-analyzer.cpp` inspects the
+template source and adjusts extracted markers when differential analysis
+would otherwise produce the wrong parser.
 
 ### Parser Building
 
@@ -476,44 +472,11 @@ tst.test("input text")
    .run();
 ```
 
-### Tested Templates
+### Tested workflow
 
-The following templates have active tests in `tests/test-chat.cpp`:
-
-| Template | Format | Notes |
-| -------- | ------ | ----- |
-| Ministral-3-14B-Reasoning | Reasoning | `[THINK]...[/THINK]` tags (specialized handler) |
-| NVIDIA-Nemotron-3-Nano-30B | TAG_WITH_TAGGED | Reasoning + tools |
-| CohereForAI Command-R7B | JSON_NATIVE | `<\|START_THINKING\|>`/`<\|START_RESPONSE\|>` markers |
-| Google Gemma 2 2B | Content only | No tool support |
-| Qwen-QwQ-32B | Reasoning | Forced-open thinking |
-| NousResearch Hermes 2 Pro | JSON_NATIVE | `<tool_call>` wrapper |
-| IBM Granite 3.3 | JSON_NATIVE | `<think></think>` + `<response></response>` |
-| IBM Granite 4.0 | JSON_NATIVE | `<tool_call>` wrapper (same template used by 4.1) |
-| ByteDance Seed-OSS | TAG_WITH_TAGGED | Custom `<seed:think>` and `<seed:tool_call>` tags |
-| Qwen3-Coder | TAG_WITH_TAGGED | XML-style tool format |
-| DeepSeek V3.1 | JSON_NATIVE | Forced thinking mode |
-| GLM-4.6 | TAG_WITH_TAGGED | `<tool_call>name\n<arg_key>...<arg_value>...` format |
-| GLM-4.7-Flash | TAG_WITH_TAGGED | Updated GLM format |
-| Kimi-K2-Thinking | JSON_NATIVE | Reasoning + JSON tools |
-| Apertus-8B-Instruct | JSON_NATIVE | Function name as JSON key |
-| MiniMax-M2 | TAG_WITH_JSON | XML invoke with JSON args |
-| NVIDIA-Nemotron-Nano-v2 | JSON_NATIVE | `<TOOLCALL>` wrapper (nested) |
-| CohereForAI Command-R Plus | JSON_NATIVE | Markdown code block format |
-| Mistral-Nemo-Instruct-2407 | JSON_NATIVE | `[TOOL_CALLS]` wrapper with ID field |
-| Functionary v3.1 | TAG_WITH_JSON | `<function=X>` format |
-| Functionary v3.2 | Specialized | `>>>` recipient delimiter (dedicated handler) |
-| Fireworks Firefunction v2 | TAG_WITH_JSON | Fireworks tool format |
-| DeepSeek R1 Distill (Llama/Qwen) | Reasoning | Forced-open thinking |
-| llama-cpp-deepseek-r1 | Reasoning | Forced-open thinking |
-| Kimi-K2 / Kimi-K2-Instruct | JSON_NATIVE | JSON tools with special markers |
-| Llama 3.1/3.2/3.3 | JSON_NATIVE | Standard Llama tool format |
-| OpenAI GPT-OSS | Specialized | Channel-based (dedicated handler) |
-| Apriel 1.5 | JSON_NATIVE | `<tool_calls>` wrapper with JSON array |
-| Apriel 1.6 Thinker | Reasoning | Implicit reasoning start |
-| Mistral Small 3.2 | JSON_NATIVE | `[TOOL_CALLS]func[ARGS]{...}` with call ID |
-| Devstral | JSON_NATIVE | `[TOOL_CALLS]func[ARGS]{...}` without call ID |
-| StepFun 3.5 Flash | TAG_WITH_TAGGED | `<function=X><parameter=Y>` format |
+The [Qwen4 coding agent](agent.md) exercises the server's streaming tool
+call format. The focused chat and parser checks cover request conversion,
+tool parameters, and parser primitives.
 
 ## Adding Support for New Templates
 
@@ -521,7 +484,7 @@ To support a new template format:
 
 1. **If it follows standard patterns** — The auto-parser should detect it automatically. Run `llama-debug-template-parser` to verify markers are correctly extracted.
 2. **If differential analysis extracts incorrect markers** — Add a workaround lambda to the `workarounds` vector in `common/chat-diff-analyzer.cpp`. Inspect the template source for a unique identifying substring.
-3. **If it needs fundamentally different handling** — Add a dedicated handler function in `chat.cpp` before the auto-parser block (as done for GPT-OSS, Functionary v3.2, and Ministral).
+3. **If it needs fundamentally different handling** — Add a dedicated handler function in `chat.cpp` before the auto-parser block.
 
 ## Edge Cases and Quirks
 

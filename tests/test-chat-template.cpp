@@ -23,6 +23,7 @@
 using json = nlohmann::ordered_json;
 
 static int main_automated_tests(void);
+static void test_qwen4_tool_schema();
 
 static void run_multiple(const std::string& dir_path, bool stop_on_first_failure, const json& input, bool use_common = false);
 static void run_single(const std::string& contents, json input, bool use_common = false, const std::string & output_path = "");
@@ -31,6 +32,7 @@ static std::string HELP = R"(
 Usage: test-chat-template [OPTIONS] PATH_TO_TEMPLATE
 Options:
   -h, --help               Show this help message and exit.
+  --qwen4                  Run the focused tool-schema regression
   --with-tools             Add a tool and a tool call to the default JSON input
   --json <path>            Path to the JSON input file.
   --stop-on-first-fail     Stop testing on the first failure (default: false).
@@ -110,6 +112,10 @@ static std::string DEFAULT_JSON_WITH_TOOLS = R"({
 
 
 int main(int argc, char ** argv) {
+    if (argc == 2 && std::string(argv[1]) == "--qwen4") {
+        test_qwen4_tool_schema();
+        return 0;
+    }
     std::vector<std::string> args(argv, argv + argc);
 
     std::string tmpl_path;
@@ -333,17 +339,17 @@ static common_chat_msg simple_msg(const std::string & role, const std::string & 
     return msg;
 }
 
-int main_automated_tests(void) {
-    // jinja::enable_debug(true);
+static void test_qwen4_tool_schema() {
+    // Schema probes must pass a tool mapping before the template reads message content.
+    const common_chat_template tmpl(
+        "{% for tool in tools %}{% if tool is not mapping %}"
+        "{{ raise_exception('Expected a function schema dict') }}"
+        "{% endif %}{% endfor %}{{ messages[0].content }}", "", "");
+    assert(tmpl.original_caps().supports_string_content);
+}
 
-    // Qwen4 validates tool schemas before reading message content.
-    {
-        const common_chat_template tmpl(
-            "{% for tool in tools %}{% if tool is not mapping %}"
-            "{{ raise_exception('Expected a function schema dict') }}"
-            "{% endif %}{% endfor %}{{ messages[0].content }}", "", "");
-        assert(tmpl.original_caps().supports_string_content);
-    }
+int main_automated_tests(void) {
+    test_qwen4_tool_schema();
 
     std::vector<llama_chat_message> conversation {
         {"system", "You are a helpful assistant"},

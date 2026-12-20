@@ -12,11 +12,11 @@ For the [Qwen4 measurements](../README.md#tests-and-benchmarks), see the
 ## Run the benchmark
 
 Requires Python 3 (standard library only), an installed or built MoEShift, and a
-working model configuration. Download or clone this repository and open Terminal
-in its root folder. Set the `model` field in both `short.json` and `long.json` to your configured
-model ID. Compare runs with the same model, quantization and reply length.
-Allow room for the long prompt and 512 output tokens. We recommend setting
-`args.ctx-size` to at least `8192` for benchmark.
+working Qwen4 configuration. Open Terminal in the repository root.
+Both payloads use `qwen4-35b-a3b-rco-gsq-iq3-xxs`. Update their `model`
+fields if you use a different alias for the same model. Compare runs with
+the same quantization and reply length. Set `args.ctx-size` to at least
+`8192` to fit the long prompt and 512 output tokens.
 
 Stop any running MoEShift instance and disconnect other inference clients, then:
 
@@ -105,7 +105,7 @@ enough for the expanded prompt and reply, for example 98,304 tokens. Set
 
 ```sh
 python3 benchmarks/qwen4-memory.py --binary ./build/bin/moeshift \
-  --model qwen4-35b-a3b-gsq-rco-iq3-xxs --prompt long --prompt-copies 13
+  --model qwen4-35b-a3b-rco-gsq-iq3-xxs --prompt long --prompt-copies 13
 ```
 
 This repeats the user text inside one message, separated by blank lines.
@@ -208,11 +208,8 @@ Both curl examples and the runner read the exact same saved payloads:
 | [short.json](short.json) | About 50–60 tokens; everyday local inference | 512 tokens |
 | [long.json](long.json) | About 6,000 tokens; synthetic workload observations | 512 tokens |
 
-A local check with the repository's `models/ggml-vocab-qwen35.gguf` vocabulary
-counts 60 and 5,994 content tokens respectively, excluding chat-template tokens.
-This is a vocabulary reference, not a verification with the full Qwen 3.8 model.
-The server's `usage.prompt_tokens` records the actual templated input count;
-counts can differ with another tokenizer or chat template.
+The server's `usage.prompt_tokens` records the actual input count after
+applying the Qwen4 chat template.
 
 Requests fix `temperature: 0`, `seed: 42`, `stream: false`,
 `cache_prompt: false`, `max_tokens: 512` and

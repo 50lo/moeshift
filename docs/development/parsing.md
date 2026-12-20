@@ -171,8 +171,8 @@ Most model output can be placed in one of the following categories:
 
 - Content only
 - Tool calling with arguments emitted as a single JSON object
-- Tool calling with arguments emitted as separate entities, either XML
-  (Qwen3-Coder, MiniMax M2) or pseudo-function calls (LFM2)
+- Tool calling with arguments emitted as separate XML elements or
+  pseudo-function calls
 
 To provide broad coverage,
 [`common/chat-peg-parser.h`](../../common/chat-peg-parser.h) contains builders and

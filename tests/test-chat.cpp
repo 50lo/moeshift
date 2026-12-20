@@ -5574,6 +5574,7 @@ static void test_msg_diffs_compute() {
 int main(int argc, char ** argv) {
     bool detailed_debug    = false;
     bool only_run_filtered = false;
+    bool protocol_only = false;
 
     // Check for --template and --detailed flags
     for (int i = 1; i < argc; i++) {
@@ -5582,6 +5583,9 @@ int main(int argc, char ** argv) {
             g_template_filter = argv[++i];
             // Only run PEG parser tests with the filter
             only_run_filtered = true;
+        }
+        if (arg == "--protocol-only") {
+            protocol_only = true;
         }
         if (arg == "--detailed") {
             detailed_debug = true;
@@ -5649,8 +5653,10 @@ int main(int argc, char ** argv) {
         test_tools_oaicompat_json_conversion();
         test_convert_responses_to_chatcmpl();
         test_developer_role_to_system_workaround();
-        test_template_generation_prompt();
-        test_template_output_peg_parsers(detailed_debug);
+        if (!protocol_only) {
+            test_template_generation_prompt();
+            test_template_output_peg_parsers(detailed_debug);
+        }
         std::cout << "\n[chat] All tests passed!" << '\n';
     }
     return 0;

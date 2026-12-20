@@ -95,11 +95,11 @@ class RouterFixture(unittest.TestCase):
         worker.chmod(0o755)
         self.port = free_port()
         example = json.loads((Path(__file__).resolve().parents[1] / "configs/moeshift.json").read_text())
-        profile = example["models"]["qwen-3.8-flash-next-rco-gsq-iq3-xxs"]
+        profile = example["models"]["qwen4-35b-a3b-rco-gsq-iq3-xxs"]
         self.config = {"check-updates": False, "binary": str(worker), "host": "127.0.0.1", "port": self.port, "models": {}}
         for name, ctx in (("a", 2048), ("b", 4096), ("fail", 2048)):
             value = json.loads(json.dumps(profile))
-            value["args"].update({"alias": name, "model": f"{name}.gguf", "ctx-size": ctx})
+            value["args"].update({"alias": name, "model": f"{name}.gguf", "ctx-size": ctx, "no-mmap": name == "a"})
             value["env"]["LLAMA_MOE_DECODE_WINDOW"] = ctx // 1024
             value["env"]["LLAMA_MOE_PROTECTED_SLOTS"] = 0
             if name == "b":
@@ -232,6 +232,7 @@ class RouterTest(RouterFixture):
         self.assertEqual(b["args"]["--ctx-size"], "4096")
         self.assertEqual(b["path"], "/v1/completions")
         self.assertNotIn("--moe-experts", b["args"])
+        self.assertNotIn("--no-mmap", b["args"])
         self.assertNotIn("--mmproj", a["args"])
         self.assertEqual(b["args"]["--mmproj"], str(self.root / "vision/projector.gguf"))
         self.assertEqual(b["env"], {"LLAMA_MOE_F_NOCACHE": "0"})
@@ -398,24 +399,23 @@ class RouterTest(RouterFixture):
                                  "--moe-experts", str(self.root / "experts")],
                                 capture_output=True, timeout=10)
         self.assertEqual(result.returncode, 1)
-        self.assertIn(b"moe-experts requires a qwen4exp, qwen35moe or inkling2_loop", result.stderr)
+        self.assertIn(b"moe-experts requires a qwen4exp", result.stderr)
         result = subprocess.run([BINARY, "--worker", "--model", str(model)],
                                 capture_output=True, timeout=10)
         self.assertNotEqual(result.returncode, 0)
         self.assertNotIn(b"adaptive expert streaming requires", result.stderr)
         self.assertNotIn(b"keepalive:", result.stderr)
         self.assertIn(b"Model loading failed", result.stderr)
-        for arch in ("qwen4exp", "qwen35moe", "inkling2_loop"):
-            model.write_bytes(struct.pack("<4sIQQ", b"GGUF", 3, 0, 1) +
-                             string("general.architecture") + struct.pack("<I", 8) + string(arch))
-            result = subprocess.run([BINARY, "--worker", "--model", str(model),
-                                     "--moe-experts", str(self.root / "missing-experts")],
-                                    env=dict(os.environ, LLAMA_GPU_KEEPALIVE="0"),
-                                    capture_output=True, timeout=10)
-            self.assertNotEqual(result.returncode, 0)
-            self.assertNotIn(b"moe-experts requires a qwen4exp, qwen35moe or inkling2_loop", result.stderr)
-            self.assertTrue(b"manifest" in result.stderr or b"requires a build with Metal" in result.stderr,
-                            result.stderr)
+        model.write_bytes(struct.pack("<4sIQQ", b"GGUF", 3, 0, 1) +
+                          string("general.architecture") + struct.pack("<I", 8) + string("qwen4exp"))
+        result = subprocess.run([BINARY, "--worker", "--model", str(model),
+                                 "--moe-experts", str(self.root / "missing-experts")],
+                                env=dict(os.environ, LLAMA_GPU_KEEPALIVE="0"),
+                                capture_output=True, timeout=10)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertNotIn(b"moe-experts requires a qwen4exp", result.stderr)
+        self.assertTrue(b"manifest" in result.stderr or b"requires a build with Metal" in result.stderr,
+                        result.stderr)
 
     def test_reject_removed_configuration(self):
         self.stop()

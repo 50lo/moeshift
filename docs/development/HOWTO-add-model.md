@@ -142,8 +142,6 @@ For more information about `ggml_rope_ext`, please refer to the in-code document
 
 Examples:
 - `libmtmd` implements 2D RoPE with `GGML_ROPE_TYPE_NORMAL` ordering by splitting the input tensor in half, applying `ggml_rope_ext` separately to each half, then joining them back together using `ggml_concat`.
-- The [Kimi-K2.5](https://github.com/ggml-org/llama.cpp/pull/19170) vision encoder uses vision RoPE with interleaved frequencies. The weights must be permuted during conversion in order to reuse the `build_rope_2d()` function.
-- [Gemma 4](https://github.com/ggml-org/llama.cpp/pull/21309) uses "proportional" RoPE. We employ a trick where `rope_freqs` is set to a very large value in the last dimensions to prevent those dimensions from being rotated. See the `Gemma4Model` class in `convert_hf_to_gguf.py`.
 - Some models require scaling the input position. For example, `[0, 1, 2, ...]` becomes `[0, 0.5, 1, ...]`. In this case, you can provide the scaling via `freq_scale = 0.5f`.
 - Some models use learned RoPE frequencies instead of relying on `powf(freq_base, -2.0 * i / n_dims)`. In this case, you can provide the learned frequencies via the `rope_freqs` tensor (corresponding to the `c` argument in `ggml_rope_ext`), then set `freq_base = 1.0f`. An important note is that `rope_freqs` in GGML is the **inverse** (`theta = pos[i] / rope_freqs`), so you may need to invert `rope_freqs` during conversion.
 
@@ -154,11 +152,5 @@ https://github.com/ggml-org/ggml/blob/master/docs/gguf.md
 ## Resources
 
 - YaRN RoPE scaling https://github.com/ggml-org/llama.cpp/pull/2268
-- support Baichuan serial models https://github.com/ggml-org/llama.cpp/pull/3009
 - support attention bias https://github.com/ggml-org/llama.cpp/pull/4283
-- Mixtral support https://github.com/ggml-org/llama.cpp/pull/4406
-- BERT embeddings https://github.com/ggml-org/llama.cpp/pull/5423
-- Grok-1 support https://github.com/ggml-org/llama.cpp/pull/6204
-- Command R Plus support https://github.com/ggml-org/llama.cpp/pull/6491
-- support arch DBRX https://github.com/ggml-org/llama.cpp/pull/6515
 - How to convert HuggingFace model to GGUF format https://github.com/ggml-org/llama.cpp/discussions/2948

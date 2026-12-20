@@ -1,8 +1,8 @@
 # Adaptive prefill
 
 MoEShift uses different expert-memory budgets for reading a prompt (prefill)
-and generating a reply (decode). The [supported SSD architectures](../architecture.md#supported-llm-architectures)
-use this path on Apple Silicon with Metal. Inference parallelism is fixed to one.
+and generating a reply (decode). This guide describes Qwen4-35B-A3B on
+Apple Silicon with Metal. Inference parallelism is fixed to one.
 
 ## Configuration
 
@@ -11,33 +11,25 @@ Edit the model configuration in `~/.config/moeshift/config.json`:
 | Setting | Default | Effect |
 |---|---:|---|
 | `args.prefill-max-tokens` | `3072` | Maximum logical batch and physical microbatch size. Smaller batches reduce peak working memory. |
-| `args.moe-prefill-bank` | `256` / `512` / `128` | Shared prefill slots for Qwen4 / Flash Next / Inkling. A larger bank can reduce SSD reads, using more memory. |
+| `args.moe-prefill-bank` | `256` | Shared prefill slots. A larger bank can reduce SSD reads, using more memory. |
 | `args.moe-decode-bank` | `0` | Shared expert slots retained during decode. Must be smaller than the prefill bank. Packed Qwen4 reuses the allocation for decode windows. |
 | `env.LLAMA_MOE_PREFILL_PIPELINE` | `1` | Overlap prefill expert reads with computation. |
 
 The three `args` entries also accept CLI overrides with the corresponding
 `--` names. Runtime tuning is read from JSON, not inherited shell exports.
-The presets use window 12 and prefetch depth 3. See
-[protected decode cache](protected-decode-cache.md) for per-model slot counts.
+The preset uses window 12 and prefetch depth 3. See
+[protected decode cache](protected-decode-cache.md) for slot counts.
 
 ## Execution and phase transitions
 
 The server fills each batch with available prompt tokens up to the configured
-limit. With SSD streaming, Inkling and Qwen4-35B-A3B skip checkpoint splits
-when the request sets `cache_prompt` to `false`. This avoids rereading experts
-for short batches at the user boundary and the end of the prompt. Different
-batch boundaries can change numerical rounding and the generated text, even
-at temperature zero. Requests with prompt caching keep the configured
-checkpoints. The shared prefill bank covers 256 experts
-for Qwen4, 512 for Flash Next, and 128 for Inkling 2 Mini.
+limit. With SSD streaming, Qwen4-35B-A3B skips checkpoint splits when the
+request sets `cache_prompt` to `false`. This avoids rereading experts for short
+batches at the user boundary and the end of the prompt. Different batch
+boundaries can change numerical rounding and the generated text, even at
+temperature zero. Requests with prompt caching keep the configured checkpoints.
 
-Inkling groups adjacent experts from the packed file into a single vectored
-read, writing each one straight into its slot. With the prefill pipeline
-enabled, batches of at least 512 tokens start staging a full layer when at
-least 75% of its experts are needed. A dense layer also starts the next read
-while Metal computes. Sparse routing uses the bounded reads when there is no
-staged read for the current layer. The Qwen profiles normally use full-layer reads
-starting at 1,024 tokens. [Mode 2](../../configs/README.md#repeated-coding-requests-on-a-32-gb-mac)
+The Qwen4 preset normally uses full-layer reads starting at 1,024 tokens. [Mode 2](../../configs/README.md#repeated-coding-requests-on-a-32-gb-mac)
 uses 256 tokens on packed Qwen4-35B-A3B and reads through file descriptors
 in both phases so macOS can reuse clean pages without mapping the expert
 files into the worker. Packed Qwen4-35B-A3B alternates two layer buffers
@@ -113,11 +105,6 @@ batches using the differences in token counts and elapsed times from
 `prompt processing`. The logged tokens per second are cumulative.
 See the [long-context check](../../benchmarks/README.md#qwen4-long-context-check).
 
-The tiled Metal Flash Attention kernel looks up Inkling's relative bias from
-the projected table as it consumes each causal or sliding-window mask tile.
-The [Inkling preset](../../configs/inkling-2-mini.json) uses a 3,072-token batch
-limit to reuse each expert read across prompt tokens.
-
 Before switching phases, the runtime synchronizes GPU work and drains expert
 readers. It invalidates cached mappings and sets the active Metal buffer ranges
 for the new phase. During decode, the unused shared-bank ranges are released;
@@ -143,11 +130,6 @@ Expert execution uses the common Metal phase identifiers in
 `ggml/src/ggml-metal/ggml-metal-impl.h`: `ALL` (0), `RESIDENT` (1), and
 `MISSING` (2). The resident/missing path requires Metal placement. Predictions
 schedule reads; the actual router determines which experts are computed.
-
-In Inkling's single-token SSD decode, Metal fuses the L2 clipping of the
-attention queries, keys and relative-position queries. It also fuses SiTU
-within each expert phase, so the existing readiness dependency still gates
-the missing experts. Unsupported tensor layouts use the ordinary operations.
 
 Set `env.LLAMA_MOE_QUIET` to `0` for diagnostics such as `adaptive-batch`,
 `adaptive phase=prefill/decode`, `phase-scratch`, and `protected-cache`.
