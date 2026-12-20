@@ -165,7 +165,7 @@ llama_build_and_test(test-jinja.cpp)
 llama_test(test-jinja NAME test-jinja-py ARGS -py LABEL python)
 llama_build_and_test(test-chat-auto-parser.cpp WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}
     ARGS "(diff_split|common_prefix|common_suffix|compare_variants|segments|standard_json_tools|normalize_quotes_to_json|tagged_args_embedded_quotes)([.].*)?")
-llama_build_and_test(test-chat-template.cpp ARGS --qwen4)
+llama_build_and_test(test-chat-template.cpp WORKING_DIRECTORY ${PROJECT_SOURCE_DIR} ARGS --qwen4)
 llama_build_and_test(test-json-partial.cpp)
 llama_build_and_test(test-log.cpp)
 llama_build_and_test(

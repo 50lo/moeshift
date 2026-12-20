@@ -25,6 +25,7 @@ class common_chat_peg_mapper {
       common_chat_tool_call *              current_tool          = nullptr;
       int                                  arg_count             = 0;
       bool                                 closing_quote_pending = false;
+      bool                                 arg_open_ends_line    = false;  // the newline before the value is part of the opening tag
       std::string                          args_buffer;  // Buffer to delay arguments until tool name is known
 
       // Returns a reference to the active argument destination string.

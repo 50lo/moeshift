@@ -24,6 +24,7 @@ using json = nlohmann::ordered_json;
 
 static int main_automated_tests(void);
 static void test_qwen4_tool_schema();
+static void test_qwen4_tool_arguments();
 
 static void run_multiple(const std::string& dir_path, bool stop_on_first_failure, const json& input, bool use_common = false);
 static void run_single(const std::string& contents, json input, bool use_common = false, const std::string & output_path = "");
@@ -114,6 +115,7 @@ static std::string DEFAULT_JSON_WITH_TOOLS = R"({
 int main(int argc, char ** argv) {
     if (argc == 2 && std::string(argv[1]) == "--qwen4") {
         test_qwen4_tool_schema();
+        test_qwen4_tool_arguments();
         return 0;
     }
     std::vector<std::string> args(argv, argv + argc);
@@ -346,6 +348,49 @@ static void test_qwen4_tool_schema() {
         "{{ raise_exception('Expected a function schema dict') }}"
         "{% endif %}{% endfor %}{{ messages[0].content }}", "", "");
     assert(tmpl.original_caps().supports_string_content);
+}
+
+// A call must be written back as the model wrote it. Otherwise the next request does not match the
+// live state and the server has to rewind, and tools get code with the wrong indentation.
+static void test_qwen4_tool_arguments() {
+    std::ifstream file("models/templates/Qwen3.5-4B.jinja");
+    assert(file);
+    const std::string source((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+    const auto tmpls = common_chat_templates_init(/* model= */ nullptr, source);
+
+    common_chat_msg user;
+    user.role    = "user";
+    user.content = "Fix it";
+    common_chat_templates_inputs inputs;
+    inputs.messages        = { user };
+    inputs.enable_thinking = false;
+    inputs.tools           = { { "edit", "Replace text", R"({"type": "object", "properties": {
+        "path": {"type": "string"}, "old": {"type": "string"}, "new": {"type": "string"}},
+        "required": ["path", "old", "new"]})" } };
+
+    for (const std::string old_text : { "    a = 1\n    b = 2", "a = 1", " ", "\ta = 1\n", "\n    a = 1" }) {
+        const std::string new_text = "    " + old_text + "\n        c = 3";
+        const std::string reply =
+            "<tool_call>\n<function=edit>\n<parameter=path>\na.py\n</parameter>\n<parameter=old>\n" + old_text +
+            "\n</parameter>\n<parameter=new>\n" + new_text + "\n</parameter>\n</function>\n</tool_call>";
+
+        inputs.messages.resize(1);
+        inputs.add_generation_prompt = true;
+        const auto params = common_chat_templates_apply(tmpls.get(), inputs);
+        common_chat_parser_params parser_params(params);
+        parser_params.parser.load(params.parser);
+        auto message = common_chat_parse(reply, /* is_partial= */ false, parser_params);
+        assert(message.tool_calls.size() == 1);
+        const auto args = json::parse(message.tool_calls[0].arguments);
+        if (args.at("old") != old_text || args.at("new") != new_text) {
+            std::cerr << "expected " << json(old_text) << " and " << json(new_text) << ", got " << args << "\n";
+            assert(false);
+        }
+
+        inputs.messages.push_back(message);
+        inputs.add_generation_prompt = false;
+        assert(common_chat_templates_apply(tmpls.get(), inputs).prompt.find(reply) != std::string::npos);
+    }
 }
 
 int main_automated_tests(void) {
