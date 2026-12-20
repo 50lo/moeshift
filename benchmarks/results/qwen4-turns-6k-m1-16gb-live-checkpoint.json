@@ -1,0 +1,140 @@
+{
+  "machine": "Apple M1",
+  "installed_ram_bytes": 17179869184,
+  "macos": "27.0.1",
+  "commit": "4efa45e",
+  "dirty": true,
+  "binary_sha256": "a6dc5e42c401caad551ae07d4037bd17e55bd91e97ff15b68e5e9d0ad44f9e31",
+  "context_window": 131072,
+  "model": "qwen4-35b-a3b-rco-gsq-iq3-xxs",
+  "config_args": {
+    "ctx-size": 131072,
+    "ctx-checkpoints": 1,
+    "prefill-max-tokens": 3072,
+    "moe-prefill-bank": 256,
+    "moe-decode-bank": 0,
+    "n-gpu-layers": 99,
+    "flash-attn": "on",
+    "cache-type-k": "q8_0",
+    "cache-type-v": "q8_0",
+    "threads": 8,
+    "no-mmap": false,
+    "alias": "qwen4-35b-a3b-rco-gsq-iq3-xxs"
+  },
+  "config_env": {
+    "LLAMA_MOE_QUIET": 1,
+    "LLAMA_GPU_KEEPALIVE": 1,
+    "LLAMA_MOE_DECODE_WINDOW": 12,
+    "LLAMA_MOE_LOOKAHEAD_PREFETCH": 1,
+    "LLAMA_MOE_PREFETCH_READ": 0,
+    "LLAMA_MOE_LOOKAHEAD_PREFETCH_DEPTH": 3,
+    "LLAMA_MOE_PREFILL_PIPELINE": 2,
+    "LLAMA_MOE_PROTECTED_SLOTS": 60
+  },
+  "swap_before": "total = 0.00M  used = 0.00M  free = 0.00M  (encrypted)",
+  "follow_ups": [
+    {
+      "timings": {
+        "cache_n": 6326,
+        "prompt_n": 22,
+        "prompt_ms": 1169.569,
+        "prompt_per_second": 18.810348085491324,
+        "predicted_n": 256,
+        "predicted_ms": 17364.103,
+        "predicted_per_second": 14.743059287312452
+      },
+      "finish_reason": "length",
+      "response_sha256": "dcde20631f12969af46669dc597d4873254f6b8bb06cfde5fc41ff2fd67d0917"
+    },
+    {
+      "timings": {
+        "cache_n": 6603,
+        "prompt_n": 1067,
+        "prompt_ms": 6358.684,
+        "prompt_per_second": 167.80201689531984,
+        "predicted_n": 256,
+        "predicted_ms": 19217.269,
+        "predicted_per_second": 13.321351748783867
+      },
+      "finish_reason": "length",
+      "response_sha256": "8d3f8229f5ed8e30f4fd1cfbdcee2343108786c1fb31337cb3541ec2338ac1b1"
+    },
+    {
+      "timings": {
+        "cache_n": 7925,
+        "prompt_n": 22,
+        "prompt_ms": 1131.875,
+        "prompt_per_second": 19.43677526228603,
+        "predicted_n": 256,
+        "predicted_ms": 17189.636,
+        "predicted_per_second": 14.892694644610277
+      },
+      "finish_reason": "length",
+      "response_sha256": "c393990b5da60b401e0f36a833864fe7ff448548595b8186bb48a3d5b6510c11"
+    },
+    {
+      "timings": {
+        "cache_n": 8202,
+        "prompt_n": 22,
+        "prompt_ms": 1198.11,
+        "prompt_per_second": 18.362253883199376,
+        "predicted_n": 256,
+        "predicted_ms": 17458.691,
+        "predicted_per_second": 14.663184084075949
+      },
+      "finish_reason": "length",
+      "response_sha256": "dfb7418ec8ad7dc9ab0e1051651571852f9379045c49ff9e6e944260ce5048d1"
+    },
+    {
+      "timings": {
+        "cache_n": 8479,
+        "prompt_n": 1067,
+        "prompt_ms": 6384.393,
+        "prompt_per_second": 167.12630315834252,
+        "predicted_n": 256,
+        "predicted_ms": 18895.191,
+        "predicted_per_second": 13.54842086539374
+      },
+      "finish_reason": "length",
+      "response_sha256": "74259f5baee66b3607844f9053523901ad6c9f9de0948a838a69ee61804be718"
+    }
+  ],
+  "usage": {
+    "completion_tokens": 256,
+    "prompt_tokens": 6071,
+    "total_tokens": 6327,
+    "prompt_tokens_details": {
+      "cached_tokens": 0
+    }
+  },
+  "timings": {
+    "cache_n": 0,
+    "prompt_n": 6071,
+    "prompt_ms": 32297.104,
+    "prompt_per_token_ms": 5.319898534014166,
+    "prompt_per_second": 187.97350994689802,
+    "predicted_n": 256,
+    "predicted_ms": 19192.884,
+    "predicted_per_token_ms": 74.972203125,
+    "predicted_per_second": 13.338276832184263
+  },
+  "wall_s": 54.664713749996736,
+  "finish_reason": "length",
+  "response_sha256": "756356fe7b6828934569297290ca3b9e9383b7c7b662a17feab2e511f81d0798",
+  "process_memory": {
+    "router": {
+      "rss": 9830400,
+      "physical": 4358696,
+      "peak": 4391464
+    },
+    "worker": {
+      "rss": 4288708608,
+      "physical": 4365488592,
+      "peak": 4429042152
+    }
+  },
+  "sum_lifetime_peak_footprints_bytes": 4433433616,
+  "swap_after": "total = 0.00M  used = 0.00M  free = 0.00M  (encrypted)",
+  "peak_sampled_physical_footprint_bytes": 4369863672,
+  "peak_sampled_rss_bytes": 4300718080
+}

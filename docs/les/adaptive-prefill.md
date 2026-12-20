@@ -48,11 +48,22 @@ the split when an existing checkpoint is already close enough.
 
 A request that repeats the whole conversation, including the last reply, and
 adds text at its end continues from the live state. It processes only the new
-tokens and does not go back to a checkpoint. This applies to every model with
-recurrent layers or sliding-window attention, but not with a draft context
-(MTP). The reply then follows from the state the model had while it
-generated, which rounds differently from processing the same tokens as a
-batch, so its text can differ from a run without the cache.
+tokens and does not go back to a checkpoint. When those tokens fit in one
+batch, streamed Qwen4-35B-A3B saves its checkpoint from the live state before
+them and needs no split. If the request is then edited or its reply is
+dropped, the next one repeats at most that batch and the checkpoint spacing.
+
+The first prompt of a conversation puts its checkpoint in front of the user
+message when that message is short (up to about the checkpoint spacing). The
+server keeps this one in addition to the configured checkpoint, for 63 MiB.
+A new conversation with the same instructions and tools starts from it and
+reads only its own message. Different instructions replace it.
+
+Continuing from the live state applies to every model with recurrent layers or
+sliding-window attention, but not with a draft context (MTP). The reply then
+follows from the state the model had while it generated, which rounds
+differently from processing the same tokens as a batch, so its text can differ
+from a run without the cache.
 
 The server still validates the shared token prefix before restoring
 recurrent state. Edits before the checkpoint may need a full prefill.

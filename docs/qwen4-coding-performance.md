@@ -485,6 +485,161 @@ The real-weight measurements cover text input. The
 compares live follow-ups with full prefill on CPU and Metal. MTP keeps
 the checkpoint path.
 
+### Save the checkpoint without splitting the prompt
+
+A follow-up that continues from the live state was still split to place its
+checkpoint, usually 16 tokens before the end. The short second batch loads its
+experts for all 40 layers again. In the server logs of the 6,071-token
+conversations above, the part after the split took 1.3 to 1.7 s:
+
+| New tokens | Before the checkpoint | After it | Without a split |
+|---:|---:|---:|---:|
+| 22 | 0.42 to 0.46 s | 1.34 to 1.35 s | 0.97 s |
+| 1,067 | 6.15 to 6.23 s | 1.56 to 1.61 s | not measured |
+
+The coding agent sends such a request after every tool call. When the new
+tokens fit in one batch, the server now saves the checkpoint from the live
+state before them, and they stay in one batch. A request that has to rewind,
+for example after a dropped reply, then repeats up to one batch and the
+256-token checkpoint spacing instead of 16 tokens. Cold prompts, longer additions and prompts restored from a checkpoint
+keep the split.
+
+A conversation that went back to such a checkpoint gave the same replies as one
+that never left the live state. With 165 new tokens both processed one batch,
+and that reply and the next matched. With 629 new tokens the rewound request
+keeps the split, and its reply matched a direct run of `4efa45e`, which splits
+at the same place. The same 629 tokens in one batch gave a different text,
+because batch boundaries change the rounding. Replies to follow-ups can
+therefore differ from earlier builds.
+
+The 6,071-token conversation with 256 tokens per reply, two runs per build in
+mirrored order in one session, each at least six minutes after the previous
+run. The values are means, with both runs in parentheses:
+
+| Measure | `87fcb70` | `4efa45e` | Checkpoint from the live state |
+|---|---:|---:|---:|
+| Reading 22 new tokens, mean of three turns | 1.88 s (1.91, 1.85) | 1.86 s (1.82, 1.89) | **1.15 s** (1.17, 1.13) |
+| Reading 1,067 new tokens, mean of two turns | 8.04 s (8.15, 7.93) | 7.93 s (7.89, 7.96) | **6.36 s** (6.37, 6.34) |
+| Follow-up decode | 14.15 tok/s (14.07, 14.23) | 14.32 tok/s (14.34, 14.29) | 14.23 tok/s (14.20, 14.26) |
+| Cold prompt | 32.26 s | 32.22 s | 32.23 s |
+| Peak physical footprint | 4.43 GB | 4.43 GB | 4.43 GB |
+
+Swap stayed at zero. Every build returned the same replies in both of its runs.
+The replies of `87fcb70` and `4efa45e` are identical, so their decode rates
+compare the same text: the fused recurrent gate of `4efa45e` is 1.2% faster
+here. The four-row Q4_K kernel of that commit is limited to the M1 Pro. The
+replies with the new checkpoint differ from the second turn on, so its decode
+rate is not a like-for-like comparison. The `binary_sha256` of the three builds
+starts with `96212466`, `91c3c174` and `a6dc5e42`. The reports record the
+commit of the checkout, not of the binary. The
+[coding-agent tasks](#coding-agent-tasks-with-these-changes) are below.
+
+### Write tool calls back as the model wrote them
+
+In a run of the coding-agent tasks on `4efa45e`, 6 of 25 follow-ups did not
+continue from the live state. They added 12 to 19 tokens and read 210 to 476,
+and all of them came after an `edit` call. The template puts each argument on
+its own line after `<parameter=name>`. The parser took that newline as part of
+the opening tag and then removed one more whitespace character from the value.
+Text that starts with indentation lost a space, the next request no longer
+matched the live state, and the server went back to its checkpoint. The edit
+tool received the shortened text as well.
+
+The parser now keeps the value when the opening tag already ends with a
+newline. Other formats are unchanged. `test-chat-template --qwen4` writes calls
+with indented, blank and tab-indented arguments back through the template and
+fails on the earlier parser.
+
+### Start a new conversation from its instructions
+
+The first prompt of an agent conversation already saved a checkpoint between
+the instructions and a short user message, but the next follow-up replaced it.
+The server now keeps it, for 63 MiB. One run per case on a server that had
+finished a three-turn conversation, with the tools and instructions of
+`moeshift-agent`:
+
+| Instructions | Pipeline mode | Read before | Read after | Time before | Time after |
+|---|---:|---:|---:|---:|---:|
+| Agent only | 2 | 582 tokens | 30 tokens | 5.67 s | **1.33 s** |
+| Agent and the `AGENTS.md` of this repository | 2 | 1,110 tokens | 30 tokens | 7.27 s | **1.29 s** |
+| Agent only | 1 | 582 tokens | 30 tokens | 6.10 s | **1.04 s** |
+| Agent and the `AGENTS.md` of this repository | 1 | 1,110 tokens | 30 tokens | 6.66 s | **1.05 s** |
+
+The replies match a fresh server in all cases. The instructions contain the
+working directory, so only conversations in the same project share them. The
+coding-agent tasks use one directory each and do not show this gain. After a
+switch to another project the first conversation reads its whole prompt and the
+next one there reads 30 of 1,111 tokens. Both replies match a fresh server.
+
+### Coding-agent tasks with these changes
+
+The [five tasks](../benchmarks/README.md#coding-agent-tasks) with
+`moeshift-agent`, mode 2 and 60 protected slots, three runs per build, mixed in
+one session with at least six minutes between runs. "With these changes" has the
+live-state checkpoint, the instructions checkpoint and the exact tool calls:
+
+| Measure | `4efa45e` | With these changes |
+|---|---:|---:|
+| Tasks passed | 15 of 15 | 15 of 15 |
+| Reading per request | 4.62 s | **3.61 s** |
+| Reading per run | 130 s | **107 s** |
+| Follow-ups that went back to a checkpoint | 12 of 69 | **1 of 74** |
+| Decode | 13.75 tok/s | 13.59 tok/s |
+| Total time | 508 s (473 to 562) | 484 s (454 to 529) |
+
+Reading per request fell by 22%. The total is 5% lower, less than the variation
+between runs, which comes from the 4,730 to 5,721 tokens the model decides to
+write. The third run used a build that also logs where two prompts diverge.
+
+The one remaining case came after a long `write` call, and the whole reply was
+read again in 7.7 s. Its cause was not found.
+
+Three more runs with these changes used mode 1 and 120 protected slots. They
+decoded at 14.68 tok/s, 8% above the same build with mode 2 and 60 slots, and
+passed 14 of 15 tasks. In the failed one the model wrote a cache that breaks
+ties between uses at the same clock time the wrong way. The total was 520 s (440 to
+636), because the run with the failed task wrote 7,072 tokens. One of 75
+follow-ups went back to a checkpoint, again after a long `write`.
+
+Open points for this workload on the base M1:
+
+- Find what differs when a long `write` call is sent back. A build that logs
+  both token sequences at the first difference ran twice without a case.
+- Overlap expert loading with the GPU work of short prompts. Loading takes about
+  half of a short follow-up, one layer at a time.
+
+### Settings for agent-sized conversations
+
+The same 6,071-token conversation on the build with the live-state checkpoint.
+The runs went in the order of the rows, at least six minutes apart:
+
+| Setting | Follow-up decode | Reading 22 new tokens | Peak physical footprint |
+|---|---:|---:|---:|
+| Mode 2, 120 protected slots | 15.81 tok/s | 1.07 s | 7.27 GB |
+| Mode 1, 60 slots | 15.39 tok/s | 0.93 s | 4.44 GB |
+| Mode 2, 60 slots (control) | 15.12 tok/s | 0.99 s | 4.43 GB |
+| Mode 1, 60 slots | 15.35 tok/s | 0.93 s | 4.44 GB |
+| Mode 2, 120 protected slots | 15.84 tok/s | 1.06 s | 7.27 GB |
+
+Against the control, 120 slots decode 4.7% faster for 2.84 GB more, and mode 1
+decodes 1.6% faster. All runs return the same replies and swap stayed at zero.
+Mode 1 maps the expert files, and clean mapped pages do not count towards the
+physical footprint.
+
+Both together, in a second series on the build that also keeps the instructions
+checkpoint, decode at 15.94 and 15.82 tok/s and read 22 tokens in 0.92 and
+0.95 s, with a peak of 7.27 GB. The control between them gave 14.84 tok/s and
+1.01 s, so the two settings add 7.0% to decode here.
+
+Compare only runs of the same series. The control setting gave 14.20 and 14.26
+tok/s about an hour earlier with the same binary and the same replies, 6% less.
+The cause was not established.
+
+In a short follow-up, loading experts takes 465 to 572 ms of 1.05 to 1.15 s. The
+22 tokens need about 62 different experts per layer, 2.6 to 2.9 GiB in total,
+and the GPU waits for them in every layer. Eight reader threads instead of four
+did not help: 0.99 and 1.03 s, against 1.01 s for a control run between them.
+
 ### Not helpful on the base M1
 
 One 512-token run each on the 6,071-token prompt, where repeated baseline
