@@ -1,0 +1,68 @@
+{
+  "agent": "moeshift-agent",
+  "model": "qwen4-35b-a3b-rco-gsq-iq3-xxs",
+  "time_limit_s": 900,
+  "binary_sha256": "1da69e4d24d4fae412dc14a517467bd2724fb7adc6d46db3218aad237dd83ff8",
+  "tasks": {
+    "add-flag": {
+      "passed": true,
+      "timed_out": false,
+      "agent_status": 0,
+      "wall_s": 105.5,
+      "requests": 7,
+      "prompt_tokens_processed": 2822,
+      "prompt_s": 35.9,
+      "reply_tokens": 891,
+      "reply_s": 69.0,
+      "largest_context": 2528
+    },
+    "find-bug": {
+      "passed": true,
+      "timed_out": false,
+      "agent_status": 0,
+      "wall_s": 69.3,
+      "requests": 4,
+      "prompt_tokens_processed": 3197,
+      "prompt_s": 27.2,
+      "reply_tokens": 537,
+      "reply_s": 41.7,
+      "largest_context": 3108
+    },
+    "fix-bug": {
+      "passed": true,
+      "timed_out": false,
+      "agent_status": 0,
+      "wall_s": 73.6,
+      "requests": 5,
+      "prompt_tokens_processed": 2198,
+      "prompt_s": 24.1,
+      "reply_tokens": 655,
+      "reply_s": 48.9,
+      "largest_context": 2183
+    },
+    "new-module": {
+      "passed": true,
+      "timed_out": false,
+      "agent_status": 0,
+      "wall_s": 241.5,
+      "requests": 7,
+      "prompt_tokens_processed": 4553,
+      "prompt_s": 41.9,
+      "reply_tokens": 2646,
+      "reply_s": 198.4,
+      "largest_context": 4581
+    },
+    "rename": {
+      "passed": true,
+      "timed_out": false,
+      "agent_status": 0,
+      "wall_s": 59.3,
+      "requests": 5,
+      "prompt_tokens_processed": 2387,
+      "prompt_s": 25.1,
+      "reply_tokens": 444,
+      "reply_s": 33.6,
+      "largest_context": 2126
+    }
+  }
+}

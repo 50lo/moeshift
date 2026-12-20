@@ -1,0 +1,11 @@
+date,customer,region,product,quantity,price
+2025-01-14,Ada,n,Desk,1,240.00
+2025-02-03,Ben,south,Lamp,4,19.5
+2025-03-31,Ada,North,Chair,2,75.25
+2025-04-01,Cleo,e,Desk,1,240
+2025-06-30,Ben,S,Chair,6,75.25
+2025-06-30,Ben,S,Chair,-1,75.25
+2025-07-01,Dev,west,Lamp,3,19.50
+2025-09-12,Cleo,East,Shelf,2,58.10
+2025-10-05,Ada,n,Lamp,10,18.00
+31/12/2025,Dev,W,Desk,2,229.99

@@ -1,0 +1,1 @@
+Rename the function load_cfg to load_config everywhere in this project, including the documentation. Do not keep the old name as an alias. The environment variable APP_LOAD_CFG is public, so its name must not change. Run the tests when you are done.

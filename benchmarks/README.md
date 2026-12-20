@@ -171,6 +171,34 @@ python3 benchmarks/qwen4-128k.py --binary ./build/bin/moeshift \
   --output benchmarks/results/qwen4-turns-<machine>-<commit>.json
 ```
 
+## Coding agent tasks
+
+`agent-tasks.py` gives a coding agent five small Python tasks and records which
+ones pass, the tokens and the time: fix a bug from a failing test (`fix-bug`),
+find one in a 354-line file (`find-bug`), add a command-line flag (`add-flag`),
+rename a function across files (`rename`) and write a module from a
+specification (`new-module`). Any agent that reads its prompt from stdin works.
+It finds the server in `MOESHIFT_URL` and the model in `MOESHIFT_MODEL`.
+
+```sh
+python3 benchmarks/agent-tasks.py --config /path/to/config.json \
+  --name moeshift-agent --work /tmp/agent-run \
+  --output benchmarks/results/agent-tasks-<machine>-<agent>.json \
+  -- "$PWD/build/bin/moeshift-agent" --config /path/to/config.json --yes
+```
+
+The runner starts one server for all tasks and copies the files of each task to
+`--work`, which must not exist yet. A hidden `check.py` decides whether the task
+passed. The agent and the check run under macOS `sandbox-exec`: they can write
+only to `--work`, connect only to the local server, and not read common
+credential locations. The agent can't read the checks either. `--work` also
+receives the agent and server output, which contains private paths.
+
+Token counts and times come from the server log. `wall_s` includes the time the
+agent and its tools need. Agents sample at the temperature they choose, so
+repeat a run before comparing: the slowest of three Pi runs took 19% longer
+than the fastest.
+
 ## Fixed requests and measurements
 
 Both curl examples and the runner read the exact same saved payloads:

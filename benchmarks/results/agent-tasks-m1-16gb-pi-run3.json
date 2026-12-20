@@ -1,0 +1,68 @@
+{
+  "agent": "pi-1.5.0",
+  "model": "qwen4-35b-a3b-rco-gsq-iq3-xxs",
+  "time_limit_s": 900,
+  "binary_sha256": "1da69e4d24d4fae412dc14a517467bd2724fb7adc6d46db3218aad237dd83ff8",
+  "tasks": {
+    "add-flag": {
+      "passed": true,
+      "timed_out": false,
+      "agent_status": 0,
+      "wall_s": 108.9,
+      "requests": 4,
+      "prompt_tokens_processed": 3157,
+      "prompt_s": 28.1,
+      "reply_tokens": 1051,
+      "reply_s": 80.0,
+      "largest_context": 3245
+    },
+    "find-bug": {
+      "passed": true,
+      "timed_out": false,
+      "agent_status": 0,
+      "wall_s": 83.9,
+      "requests": 4,
+      "prompt_tokens_processed": 5639,
+      "prompt_s": 39.1,
+      "reply_tokens": 565,
+      "reply_s": 43.8,
+      "largest_context": 5770
+    },
+    "fix-bug": {
+      "passed": true,
+      "timed_out": false,
+      "agent_status": 0,
+      "wall_s": 82.6,
+      "requests": 5,
+      "prompt_tokens_processed": 3008,
+      "prompt_s": 27.5,
+      "reply_tokens": 726,
+      "reply_s": 54.6,
+      "largest_context": 3083
+    },
+    "new-module": {
+      "passed": true,
+      "timed_out": false,
+      "agent_status": 0,
+      "wall_s": 405.9,
+      "requests": 9,
+      "prompt_tokens_processed": 10017,
+      "prompt_s": 73.6,
+      "reply_tokens": 4442,
+      "reply_s": 331.5,
+      "largest_context": 10209
+    },
+    "rename": {
+      "passed": true,
+      "timed_out": false,
+      "agent_status": 0,
+      "wall_s": 69.0,
+      "requests": 5,
+      "prompt_tokens_processed": 2817,
+      "prompt_s": 30.2,
+      "reply_tokens": 500,
+      "reply_s": 37.7,
+      "largest_context": 2859
+    }
+  }
+}

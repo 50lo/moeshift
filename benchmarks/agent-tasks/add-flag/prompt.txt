@@ -1,0 +1,1 @@
+Add a `--json` flag to count.py. With it, print one JSON array with an object per file, in the order given, with the keys file, lines, words and chars, and no total. Without the flag the output must stay exactly as it is now. Add the flag to README.md.
