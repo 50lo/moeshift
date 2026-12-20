@@ -619,11 +619,8 @@ selected cells and reply hashes for changes intended to preserve results.
    [Sampling and logits readback](../src/llama-context.cpp#L2098) ·
    [Apple M1 Pro specifications](https://www.apple.com/newsroom/2021/10/introducing-m1-pro-and-m1-max-the-most-powerful-chips-apple-has-ever-built/)
 
-5. **Sweep 60, 96 and 120 protected expert slots.** Keep pipeline mode 2
-   and zero lookahead reads for the sweep. The two larger settings add
-   about 1.7 and 2.8 GB of expert slot storage relative to 60. Check swap
-   and time the start of each follow-up as well as steady decode. Try
-   mode 1 separately if the profile points to prompt staging, measuring
+5. **Follow up on the protected-slot sweep.** Try mode 1 separately if
+   the profile points to prompt staging, measuring
    the memory effect of its conversation archive. If a few layers
    account for most exposed reads, compare per-layer cache allocations
    at the same total byte budget. If partially resident layers spend
@@ -636,6 +633,35 @@ as separate experiments. Start with tensors that account for measured
 traffic and check long-context retrieval and coding quality as well as
 speed. The projection and PLE timings above are isolated diagnostics,
 and their costs cannot be added to predict the end-to-end gain.
+
+### Protected expert slots on the M1 Pro
+
+On the 32 GB M1 Pro at `87fcb70`, the
+[coding-agent suite](../benchmarks/README.md#coding-agent-tasks) ran three
+times per setting with Qwen4-35B-A3B GSQ-RCO IQ3_XXS, live-state follow-ups,
+pipeline mode 2 and zero lookahead reads. Decode rates pool all three runs.
+Peak memory is the combined router and worker physical footprint reported
+for the coding tasks.
+
+| Protected slots | Tasks passed | Decode | Median suite wall time | Peak memory |
+|---:|---:|---:|---:|---:|
+| 60 | 15/15 | 27.97 tok/s | 215.1 s | 4.23 GB |
+| 96 | 15/15 | 28.59 tok/s | 251.2 s | 6.06 GB |
+| 120 | 15/15 | **29.33 tok/s** | 254.2 s | 7.12 GB |
+
+120 slots increased decode throughput by **4.9%** over 60 slots and
+used 2.89 GB more peak memory. Every run stayed below the 11 GB target
+with zero swap. The 120-slot runs generated more tokens at the median
+(5,540 versus 4,712), so the suite timings leave the effect on task
+completion uncertain.
+
+In a separate fixed replay, all nine runs reused the full live prefix
+and generated identical tokens. Median follow-up inference time per turn,
+including prefill, fell from 14.54 s at 60 slots to 13.91 s at 120 slots
+(4.3%). Decode intervals fell by 1.4% over the first 32 tokens and by
+7.2% over tokens 65–256. For this workload, 120 slots is the choice for
+inference speed within the measured memory budget. 60 slots gives more
+memory headroom.
 
 ### Research references
 
