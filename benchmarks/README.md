@@ -1,12 +1,10 @@
 # Benchmarks
 
-Run the same LLM requests on your Mac to measure this fork. Share results only
-in [50lo/moeshift](https://github.com/50lo/moeshift/issues).
+Measurements of the Qwen4 server and the coding agent. Reports from earlier
+runs are in [results](results/). Keep results within
+[50lo/moeshift](https://github.com/50lo/moeshift).
 
-Keep your normal working conditions: other apps, battery operation, Low Power
-Mode and different Mac models are all useful contexts.
-
-For the [Qwen4 measurements](../README.md#tests-and-benchmarks), see the
+For the [Qwen4 measurements](../README.md#results), see the
 [GSQ-RCO IQ3_XXS setup](../configs/README.md#qwen4-gsq-rco-iq3_xxs).
 
 ## Run the benchmark
@@ -115,7 +113,7 @@ throughput and peak worker footprint. Use `--expect-sha256` for repeat
 checks of the same request. With 3,072-token batches, inspect the difference
 between successive elapsed times around 61,440, 64,512, 67,584 and 70,656
 tokens. Exclude the shorter final batch from comparisons of equal work.
-Keep this stress test separate from the fixed community benchmark.
+Keep this stress test separate from the fixed short and long requests.
 
 ## Qwen4 128K measurement
 
@@ -201,7 +199,7 @@ than the fastest.
 
 ## Fixed requests and measurements
 
-Both curl examples and the runner read the exact same saved payloads:
+`run.py` sends these saved payloads:
 
 | Payload | Prompt content | Output limit |
 |---|---|---|
@@ -215,8 +213,8 @@ Requests fix `temperature: 0`, `seed: 42`, `stream: false`,
 `cache_prompt: false`, `max_tokens: 512` and
 `chat_template_kwargs.enable_thinking: false`. Do not edit the prompts or
 sampling settings for comparable reports. Each report includes the protocol
-identifier and SHA-256 of each payload. Include the repository revision manually
-in the issue so the runner version is also traceable.
+identifier and SHA-256 of each payload. Note the repository revision with the
+report so the runner version is also traceable.
 
 512 is a maximum: a reply can end earlier. Every run preserves actual input and
 output token counts and its finish reason. Compare runs with similar output
@@ -236,30 +234,15 @@ The report contains only allowlisted benchmark fields:
   runs. Speed medians are calculated from individual reported speeds.
 
 No hardware, power state, swap, process list, configuration, file paths, raw
-responses or generated text are collected in the report. Describe hardware,
+responses or generated text are collected in the report. Note hardware,
 software versions, model source, configuration changes and external conditions
-manually in the issue. Swap is system-wide; if you choose to report it, distinguish
-before/after readings from memory attributable to MoEShift.
+separately. Swap is system-wide; if you record it, distinguish before/after
+readings from memory attributable to MoEShift.
 
 Prompt caching is disabled, but expert caches and macOS file caches remain active.
 These are warm-run measurements under your stated conditions, not cold-storage
 benchmarks. Other applications can stay open; avoid other requests to MoEShift
 while measuring so queue time does not distort the results.
-
-## Manual curl alternative
-
-With MoEShift already running on port 8080, each script makes one request:
-
-```sh
-sh benchmarks/short.sh > /tmp/moeshift-short.json
-sh benchmarks/long.sh > /tmp/moeshift-long.json
-```
-
-For the same procedure, restart MoEShift before each prompt, run that prompt once
-as warmup, then three more times, saving each response separately. Exclude the
-warmup when calculating medians. Adapt the URL in the scripts if your port differs.
-Curl responses include generated text and server metadata; review them before
-sharing. The Python report is the simpler attachment for the issue form.
 
 ## Runner checks
 

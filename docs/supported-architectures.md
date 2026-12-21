@@ -16,12 +16,14 @@ quantization.
   was also measured on a 16 GB M1.
 - PNG input with a matching vision projector and [explicit MTP verification](les/qwen4-verification.md)
   on text were checked separately.
+- The [coding agent](agent.md) was measured on five coding tasks on the
+  16 GB M1. Its [tool calls](tool-calls.md) are checked against the chat
+  template embedded in the GGUF.
 
-See [setup and configuration](../configs/README.md#qwen4-gsq-rco-iq3_xxs),
-[build and test instructions](build.md) and [coding-agent usage](agent.md).
-Synthetic and low-level tests check execution and state handling.
-Trained-model speed and memory measurements are recorded in the
-[benchmarks](../README.md#tests-and-benchmarks).
+See [setup and configuration](../configs/README.md#qwen4-gsq-rco-iq3_xxs) and
+[build and test instructions](build.md). Synthetic and low-level tests check
+execution and state handling. Trained-model speed and memory measurements are
+recorded in the [benchmarks](../README.md#results).
 
-The bundled runtime contains additional implementations. Their availability
-does not extend the maintained verification scope above.
+The runtime loads only the `qwen4exp` architecture. Other GGUF architectures
+are rejected when the model loads.
