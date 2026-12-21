@@ -135,6 +135,7 @@ profile.
 `moeshift --version` prints the application version from `moeshift-version.txt`.
 This filename deliberately avoids shadowing the C++ `<version>` header on macOS.
 Source archives use that version directly. Git checkouts whose HEAD is not exactly
-`v<version>` or have tracked modifications append `-dev`. Reconfigure CMake after
-changing tags or checkout state. Existing upstream build numbers remain
-independent of the MoEShift application version.
+`v<version>` or have tracked modifications append `-dev` and the short commit,
+such as `0.1.0-alpha.8-dev+57d1efa`, plus `.dirty` when tracked files are
+modified. Reconfigure CMake after changing tags or checkout state. Existing
+upstream build numbers remain independent of the MoEShift application version.
