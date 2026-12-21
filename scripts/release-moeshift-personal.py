@@ -3,6 +3,7 @@
 
 import argparse
 from datetime import datetime, timezone
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -21,6 +22,9 @@ ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / "scripts"
 ALIAS = "qwen4-35b-a3b-rco-gsq-iq3-xxs"
 MODEL_PREFIX = "models/qwen4-35b-a3b-iq3-xxs-packed-v1"
+# install.sh replaces this with the destination's model folder in the
+# configuration and the expert manifest.
+MODEL_DIR = "@MODEL_DIR@"
 SHARDS = tuple(f"Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-{i:05d}-of-00002.gguf" for i in (1, 2))
 MODEL_KEYS = {*SHARDS, "experts/manifest.json", *(f"experts/layer_{i:03d}.bin" for i in range(41))}
 
@@ -29,29 +33,49 @@ def run(*args, **kwargs):
     subprocess.run(args, check=True, **kwargs)
 
 
-def build(args, prefix, model_url, index):
+def sha256(path):
+    digest = hashlib.sha256()
+    with open(path, "rb") as source:
+        while chunk := source.read(1 << 24):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def git(*args):
+    return subprocess.run(("git", "-C", ROOT, *args), check=True, capture_output=True, text=True).stdout.strip()
+
+
+def bundle_config(path):
+    config = json.loads(path.read_text())
+    profile = config["models"][ALIAS]
+    if "mmproj" in profile["args"]:
+        raise ValueError("The personal bundle does not publish a vision projector. Remove args.mmproj.")
+    profile["args"]["model"] = f"{MODEL_DIR}/{SHARDS[0]}"
+    profile["args"]["moe-experts"] = f"{MODEL_DIR}/experts"
+    config["models"] = {ALIAS: profile}
+    return json.dumps(config, indent=2) + "\n"
+
+
+def build(args, bundle):
     run("cmake", "-S", ROOT, "-B", args.build_dir, "-DCMAKE_BUILD_TYPE=Release",
         "-DCMAKE_OSX_ARCHITECTURES=arm64", "-DBUILD_SHARED_LIBS=OFF", "-DGGML_METAL=ON",
         "-DGGML_METAL_EMBED_LIBRARY=ON", "-DGGML_NATIVE=OFF", "-DLLAMA_OPENSSL=OFF",
-        "-DLLAMA_BUILD_TESTS=OFF", "-DLLAMA_BUILD_UI=OFF", "-DLLAMA_BUILD_APP=OFF",
-        "-DLLAMA_BUILD_EXAMPLES=OFF")
+        "-DLLAMA_BUILD_TESTS=OFF")
     run("cmake", "--build", args.build_dir, "--target", "moeshift", "moeshift-agent", "-j", str(args.jobs))
-    run("cmake", "--install", args.build_dir, "--component", "moeshift", "--prefix", prefix)
-    # The personal launcher provisions packed files before invoking the binaries.
-    share = prefix / "share/moeshift"
-    config = json.loads((share / "moeshift.json").read_text())
-    profile = config["models"][ALIAS]
-    profile["args"]["model"] = SHARDS[0]
-    config["models"] = {ALIAS: profile}
-    (prefix / "config.json").write_text(json.dumps(config, indent=2) + "\n")
-    for directory in ("tools", "gguf-py"):
-        shutil.rmtree(share / directory)
-    (prefix / "model-url").write_text(model_url + "\n")
-    (prefix / "model-files.tsv").write_text(index)
-    shutil.copy2(SCRIPTS / "moeshift-personal-launcher.sh", prefix / "launcher.sh")
-    shutil.copy2(SCRIPTS / "moeshift-personal-fetch.sh", prefix / "fetch-model.sh")
-    run(prefix / "bin/moeshift", "--version")
-    run(prefix / "bin/moeshift-agent", "--help")
+    with tempfile.TemporaryDirectory(prefix="moeshift-install-") as prefix:
+        run("cmake", "--install", args.build_dir, "--component", "moeshift", "--prefix", prefix)
+        # Only the binaries ship: the configuration always comes with the
+        # bundle, so the setup wizard and its Python files are not needed.
+        (bundle / "bin").mkdir(parents=True)
+        for command in ("moeshift", "moeshift-agent"):
+            shutil.copy2(Path(prefix) / "bin" / command, bundle / "bin" / command)
+    (bundle / "config.json").write_text(bundle_config(args.config))
+    run(bundle / "bin/moeshift-agent", "--help", stdout=subprocess.DEVNULL)
+    output = subprocess.run((bundle / "bin/moeshift", "--version"), check=True, capture_output=True, text=True).stdout
+    version = output.strip().removeprefix("MoEShift ")
+    built = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    (bundle / "release.txt").write_text(f"version {version}\ncommit {git('rev-parse', 'HEAD')}\nbuilt {built}\n")
+    return version
 
 
 def s3_settings(args):
@@ -88,10 +112,11 @@ def upload(args, s3, path, key, *options):
 def check_index(index):
     entries = {}
     for line in index.splitlines():
-        key, size = line.split("\t")
-        if key in entries or not re.fullmatch(r"[1-9][0-9]{0,11}", size):
-            raise ValueError("Invalid model inventory entry.")
-        entries[key] = int(size)
+        fields = line.split("\t")
+        if (len(fields) != 3 or fields[0] in entries or not re.fullmatch(r"[1-9][0-9]{0,11}", fields[1])
+                or not re.fullmatch(r"[0-9a-f]{64}", fields[2])):
+            raise ValueError("Invalid model inventory entry. Publish the model again with --publish-model.")
+        entries[fields[0]] = int(fields[1])
     if entries.keys() != MODEL_KEYS:
         raise ValueError("Unexpected objects in the Qwen4 model inventory.")
     return index.rstrip("\n") + "\n"
@@ -103,19 +128,16 @@ def model_files(directory, staging):
     packed = {f"experts/{layer}" for layer in layers}
     if {*SHARDS, "experts/manifest.json", *packed} != MODEL_KEYS:
         raise ValueError("Expert layer files do not match the maintained Qwen4 model.")
-    # The runtime resolves repacked_file relative to the manifest and ignores
-    # these provenance paths. Publish filenames without the publisher's home.
-    manifest["source"]["model_files"] = list(SHARDS)
+    # The runtime resolves repacked_file relative to the manifest. The setup
+    # wizard compares these source paths with the GGUF paths, so install.sh
+    # writes the destination's model folder in place of the placeholder.
+    manifest["source"]["model_files"] = [f"{MODEL_DIR}/{shard}" for shard in SHARDS]
     for entry in manifest["entries"]:
-        entry["source_shard"] = SHARDS[entry["source_shard_index"]]
+        entry["source_shard"] = f"{MODEL_DIR}/{SHARDS[entry['source_shard_index']]}"
     portable = staging / "manifest.json"
     portable.write_text(json.dumps(manifest, indent=2) + "\n")
     return {**{key: directory / key for key in (*SHARDS, *sorted(packed))},
             "experts/manifest.json": portable}
-
-
-def model_index(files):
-    return check_index("".join(f"{key}\t{path.stat().st_size}\n" for key, path in files.items()))
 
 
 def public_size(url):
@@ -133,24 +155,29 @@ def publish_model(args, s3, model_url, staging):
         onboarding.validate_shard(directory / name, preset, i)
     onboarding.verify(preset, directory / SHARDS[0], directory / "experts")
     files = model_files(directory, staging)
+    lines = []
+    for key, path in files.items():
+        print(f"Hashing {key}", flush=True)
+        lines.append(f"{key}\t{path.stat().st_size}\t{sha256(path)}\n")
     index = staging / "files.tsv"
-    index.write_text(model_index(files))
+    index.write_text(check_index("".join(lines)))
     for key, path in files.items():
         upload(args, s3, path, f"{MODEL_PREFIX}/{key}")
         if public_size(f"{model_url}/{key}") != path.stat().st_size:
             raise ValueError(f"Published object has unexpected size: {key}")
-    upload(args, s3, index, f"{MODEL_PREFIX}/files.tsv", "--content-type", "text/tab-separated-values")
+    upload(args, s3, index, f"{MODEL_PREFIX}/files.tsv", "--content-type", "text/tab-separated-values",
+           "--cache-control", "no-cache")
     print(f"Model inventory: {model_url}/files.tsv", flush=True)
 
 
-def publish(args, s3, archive, installer):
+def publish(args, s3, archive, checksum, installer):
     public_bucket, _, _ = s3
-    archive_key = f"releases/{archive.name}"
-    archive_url = f"{public_bucket}/{archive_key}"
-    installer.write_text(installer.read_text().replace("@MOESHIFT_ARCHIVE_URL@", archive_url))
-    upload(args, s3, archive, archive_key)
+    archive_url = f"{public_bucket}/releases/{archive.name}"
+    upload(args, s3, archive, f"releases/{archive.name}")
+    upload(args, s3, checksum, f"releases/{checksum.name}", "--content-type", "text/plain")
     # Publish the new entry point only after anonymous readers can reach its payload.
-    run("curl", "-fsSIL", "--proto", "=https", archive_url, stdout=subprocess.DEVNULL)
+    for url in (archive_url, f"{archive_url}.sha256"):
+        run("curl", "-fsSIL", "--proto", "=https", url, stdout=subprocess.DEVNULL)
     upload(args, s3, installer, "install.sh", "--content-type", "text/x-shellscript", "--cache-control", "no-cache")
     installer_url = f"{public_bucket}/install.sh"
     run("curl", "-fsSIL", "--proto", "=https", installer_url, stdout=subprocess.DEVNULL)
@@ -165,39 +192,46 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--upload", action="store_true", help="Publish the small app archive and installer.")
     mode.add_argument("--publish-model", action="store_true", help="Publish the existing GGUF and packed expert files only.")
+    parser.add_argument("--config", type=Path, default=ROOT / "configs/moeshift.json",
+                        help="Configuration to ship. Its model and expert paths are replaced.")
     parser.add_argument("--model-dir", type=Path, default=Path.home() / ".moeshift/models" / ALIAS)
     parser.add_argument("--env-file", type=Path, default=ROOT / ".env")
     parser.add_argument("--bucket", default="moeshift-agent")
     args = parser.parse_args()
     if platform.system() != "Darwin" or platform.machine() != "arm64":
         parser.error("This release targets Apple Silicon macOS.")
-    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
     s3 = s3_settings(args)
     model_url = f"{s3[0]}/{MODEL_PREFIX}"
     if args.publish_model:
         with tempfile.TemporaryDirectory(prefix="moeshift-model-release-") as tmp:
             publish_model(args, s3, model_url, Path(tmp))
         return
+    if args.upload and git("status", "--porcelain", "--untracked-files=no"):
+        raise ValueError("Commit or stash tracked changes before publishing, so the release matches a commit.")
+    # The installer downloads this inventory, so refuse a release it cannot install.
+    with urlopen(f"{model_url}/files.tsv", timeout=30) as response:
+        check_index(response.read(16384).decode())
     args.output.mkdir(parents=True, exist_ok=True)
-    archive = args.output / f"moeshift-{stamp}-darwin-arm64.tar.gz"
-    installer = args.output / "install.sh"
     with tempfile.TemporaryDirectory(prefix="moeshift-package-") as tmp:
-        prefix = Path(tmp) / "bundle"
-        if args.upload:
-            with urlopen(f"{model_url}/files.tsv", timeout=30) as response:
-                index = check_index(response.read(16384).decode())
-        else:
-            index = model_index(model_files(args.model_dir, Path(tmp)))
-        build(args, prefix, model_url, index)
+        bundle = Path(tmp) / "bundle"
+        version = build(args, bundle)
+        # '+' in an S3 key is easily read back as a space.
+        archive = args.output / f"moeshift-{version.replace('+', '-')}-darwin-arm64.tar.gz"
         staged_archive = Path(tmp) / archive.name
-        run("tar", "-czf", staged_archive, "-C", prefix, ".")
+        run("tar", "-czf", staged_archive, "-C", bundle, ".")
         shutil.move(staged_archive, archive)
-    shutil.copy2(SCRIPTS / "install-moeshift-personal.sh", installer)
-    print(f"Bundle: {archive}", flush=True)
+    checksum = archive.with_name(archive.name + ".sha256")
+    checksum.write_text(sha256(archive) + "\n")
+    archive_url = f"{s3[0]}/releases/{archive.name}" if args.upload else str(archive.resolve())
+    installer = args.output / "install.sh"
+    installer.write_text((SCRIPTS / "install-moeshift-personal.sh").read_text()
+                         .replace("@MOESHIFT_MODEL_URL@", model_url)
+                         .replace("@MOESHIFT_ARCHIVE_URL@", archive_url))
+    print(f"Bundle: {archive} ({version})", flush=True)
     if args.upload:
-        publish(args, s3, archive, installer)
+        publish(args, s3, archive, checksum, installer)
     else:
-        print(f"Install locally: /bin/bash {shlex.quote(str(installer))} {shlex.quote(str(archive.resolve()))}")
+        print(f"Install locally: /bin/bash {shlex.quote(str(installer))}")
 
 
 if __name__ == "__main__":

@@ -76,37 +76,56 @@ python3 tests/test-moeshift-parent.py build/bin/moeshift "$HOME/.config/moeshift
 
 ## Personal Apple Silicon installs from S3
 
-The release Mac needs Python, the existing GGUF Python dependencies, the
-AWS CLI, CMake and the Apple compiler. First publish the Qwen4 GGUF shards
-and already-prepared experts from the standard model library. Pass
-`--model-dir` if those files are elsewhere.
+These two scripts install a prebuilt MoEShift and the prepared Qwen4 model on
+other Macs from an S3-compatible bucket. A source build does not need them:
+without a configuration, `moeshift` runs the setup wizard, which downloads the
+model from Hugging Face and prepares the experts.
+
+The release Mac needs Python, the GGUF Python dependencies, the AWS CLI, CMake
+and the Apple compiler. `scripts/release-moeshift-personal.py` reads the S3
+HTTPS endpoint, region and write credentials from the ignored `.env`
+(`S3_URL`, `S3_REGION`, `S3_KEY_ID`, `S3_ACCESS_KEY`). The bucket
+(`moeshift-agent` unless `--bucket` says otherwise) must be anonymously
+readable.
+
+### Publish the model
+
+Run this once, and again only when the weights or the packed format change.
+It reads the prepared model from the standard model library; pass
+`--model-dir` if the files are elsewhere.
 
 ```sh
 python3 scripts/release-moeshift-personal.py --publish-model
 ```
 
-This verifies the local model and experts and uploads the two shards, expert
-manifest and packed layers as separate objects. It publishes the file-size
-inventory after verifying anonymous access to each object. The bucket policy
-makes these model objects **anonymously readable**. Keep the model prefix
-stable for this set of files. Use a new prefix when replacing the weights
-or packed format.
+It verifies the local shards and experts, then uploads the two shards, the
+41 packed layers and the expert manifest. The published manifest has the
+placeholder `@MODEL_DIR@` in place of the local GGUF paths. Last, it uploads
+`files.tsv`, which lists each file's size and SHA-256.
 
-Publish the engine and agent separately. Repeat this command for app updates.
+### Publish a release
+
+Repeat this for every app or configuration update. Commit first: `--upload`
+refuses to run with tracked changes, so each release matches a commit.
 
 ```sh
 python3 scripts/release-moeshift-personal.py --upload
 ```
 
-Use `--upload` to publish the timestamped archive and replace `install.sh`
-in the `moeshift-agent` bucket. It reads the published inventory and uploads
-only the app bundle and installer. The publisher reads the S3 HTTPS
-endpoint, region and write credentials from the ignored `.env`. Omit
-`--upload` to build a local archive using the local model inventory.
+It builds a portable Release binary (`GGML_NATIVE=OFF`, static libraries,
+embedded Metal library) and packs `bin/moeshift`, `bin/moeshift-agent`,
+`config.json` and `release.txt` (version, commit and build time) into
+`releases/moeshift-<version>-darwin-arm64.tar.gz`, next to a `.sha256` file.
+`config.json` is `configs/moeshift.json` with the model paths replaced by
+`@MODEL_DIR@`; pass `--config FILE` to ship another configuration. Last, it
+replaces `install.sh` at the bucket root. The release stops if the published
+`files.tsv` is missing or has no checksums. Without `--upload`, the script
+builds the same archive and an `install.sh` that installs it from
+`build/personal-release`.
 
-On the destination Mac, download the published installer and run it in one
-command with stock macOS tools. Substitute the public installer URL printed
-by the release.
+### Install or update a Mac
+
+Run the published installer. It needs only stock macOS tools.
 
 ```sh
 installer=$(mktemp)
@@ -115,20 +134,34 @@ curl -fsSLo "$installer" 'https://S3_HOST/moeshift-agent/install.sh' &&
 rm -f "$installer"
 ```
 
-This replaces the commands in `~/.local/bin` and the active JSON profile in
-`${XDG_CONFIG_HOME:-~/.config}/moeshift/config.json` without prompting. The
-installed default profile uses the bundled Qwen4 settings and points to the
-normal model library in `~/.moeshift/models`. It uses a 192K window and a
-2,400-second timeout. First use of either command fetches missing packed
-files over HTTPS without S3 credentials. It reuses files of the expected
-size and resumes partial downloads. The engine reads a separate portable
-expert manifest beside the packed layers. Installation leaves existing
-model files and the wizard's original manifest in place. No model downloads
-or expert preparation run during install.
+The installer:
 
-Keep `~/.local/bin` on your shell's `PATH`, or run the commands by absolute
-path. Restart a running server after an update to load the new binary and
-profile.
+1. Downloads the model into `~/.moeshift/models/qwen4-35b-a3b-rco-gsq-iq3-xxs`,
+   the folder the wizard uses. Each file downloads to a `.moeshift-part` file,
+   resumes after an interruption, and takes its real name only after its
+   SHA-256 matches. Verified files are listed in `.installed-files.tsv` in that
+   folder and are skipped by later updates; a file that is not listed, such as
+   one the wizard made, is hashed once. The expert manifest is written with the
+   local model folder in place of `@MODEL_DIR@`, as the wizard would write it.
+2. Downloads the release archive, checks its SHA-256 and unpacks it into a new
+   folder under `~/.local/lib/moeshift-personal`.
+3. Replaces `${XDG_CONFIG_HOME:-~/.config}/moeshift/config.json` with the
+   release's configuration, without prompting.
+4. Points `current` at the new release and `~/.local/bin/moeshift` and
+   `~/.local/bin/moeshift-agent` at its binaries, keeps the replaced release as
+   `previous` and deletes older ones.
+5. Adds `~/.local/bin` to `PATH` in `~/.zprofile` when zsh is the login shell
+   and the folder is not on `PATH`.
+
+Afterwards, run `moeshift-agent` in a project. It reads the configuration and
+starts the server itself. A running server keeps the old version: the
+installer says so, and `pkill -x moeshift` stops it.
+
+`/bin/bash "$installer" ARCHIVE` installs another archive, given as an HTTPS
+URL or an absolute path, with its `.sha256` file beside it.
+`/bin/bash "$installer" --rollback` switches back to the previous release and
+its configuration. If an install fails, fix the reported cause and run the
+installer again; it continues from the files already verified.
 
 ## Application version
 
