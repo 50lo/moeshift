@@ -15,6 +15,7 @@ import subprocess
 import sys
 import tempfile
 from urllib.parse import urlsplit
+from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 
@@ -100,13 +101,20 @@ def s3_settings(args):
     env = {key: value for key, value in os.environ.items() if not key.startswith("AWS_")}
     env.update(AWS_ACCESS_KEY_ID=settings["S3_KEY_ID"], AWS_SECRET_ACCESS_KEY=settings["S3_ACCESS_KEY"],
                AWS_CONFIG_FILE=os.devnull, AWS_SHARED_CREDENTIALS_FILE=os.devnull, AWS_EC2_METADATA_DISABLED="true")
-    aws = ("aws", "--endpoint-url", endpoint, "--region", settings["S3_REGION"], "s3", "cp")
+    aws = ("aws", "--endpoint-url", endpoint, "--region", settings["S3_REGION"],
+           "--cli-read-timeout", "600", "s3", "cp")
     return public_bucket, aws, env
 
 
 def upload(args, s3, path, key, *options):
     _, aws, env = s3
-    run(*aws, path, f"s3://{args.bucket}/{key}", "--only-show-errors", *options, env=env)
+    # VersityGW stores per-part metadata in an xattr. Keep the two GGUF shards
+    # below 160 parts so that metadata fits on the homelab's ext4 volume.
+    with tempfile.NamedTemporaryFile(mode="w") as config:
+        config.write("[default]\ns3 =\n    multipart_chunksize = 256MB\n")
+        config.flush()
+        run(*aws, path, f"s3://{args.bucket}/{key}", "--only-show-errors", *options,
+            env={**env, "AWS_CONFIG_FILE": config.name})
 
 
 def check_index(index):
@@ -163,7 +171,11 @@ def publish_model(args, s3, model_url, staging):
     index.write_text(check_index("".join(lines)))
     for key, path in files.items():
         upload(args, s3, path, f"{MODEL_PREFIX}/{key}")
-        if public_size(f"{model_url}/{key}") != path.stat().st_size:
+        try:
+            size = public_size(f"{model_url}/{key}")
+        except HTTPError as error:
+            raise ValueError(f"Upload command succeeded for {key}, but its anonymous HEAD returned HTTP {error.code}.") from error
+        if size != path.stat().st_size:
             raise ValueError(f"Published object has unexpected size: {key}")
     upload(args, s3, index, f"{MODEL_PREFIX}/files.tsv", "--content-type", "text/tab-separated-values",
            "--cache-control", "no-cache")

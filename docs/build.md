@@ -103,6 +103,10 @@ It verifies the local shards and experts, then uploads the two shards, the
 placeholder `@MODEL_DIR@` in place of the local GGUF paths. Last, it uploads
 `files.tsv`, which lists each file's size and SHA-256.
 
+The publisher uses 256 MiB multipart parts for the large GGUF shards. This
+keeps VersityGW's per-part metadata small enough for the homelab's ext4
+volume. The setting applies only to this script's uploads.
+
 ### Publish a release
 
 Repeat this for every app or configuration update. Commit first: `--upload`
