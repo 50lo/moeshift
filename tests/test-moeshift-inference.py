@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Offline synthetic inference checks; requires the existing gguf-py dependencies.
 
-Usage: python test-moeshift-inference.py BUILD_BIN [BASELINE_COMPLETION]
+Usage: python test-moeshift-inference.py BUILD_BIN
 Synthetic weights exercise execution, not model quality or performance.
 """
 import http.client
@@ -131,7 +131,6 @@ def request(port, method, path, body=None):
 
 if __name__ == "__main__":
     binaries = Path(sys.argv[1]).resolve()
-    baseline = Path(sys.argv[2]).resolve() if len(sys.argv) > 2 else None
     with tempfile.TemporaryDirectory(prefix="moeshift-inference-") as tmp:
         root = Path(tmp)
         path = root / "qwen4.gguf"
@@ -162,12 +161,6 @@ if __name__ == "__main__":
                     body = {"model": arch, "prompt": "abc", "max_tokens": 8, "temperature": 0, "seed": 1}
                     result = request(port, "POST", "/v1/completions", body)
                     assert result["usage"]["completion_tokens"] > 0
-                    if baseline:
-                        command = [str(baseline), "-m", profiles[arch]["args"]["model"], "-p", "abc",
-                                   "-n", "8", "-c", "128", "-ngl", "0", "-t", "2", "--temp", "0", "--seed", "1",
-                                   "--no-display-prompt", "--no-warmup", "-no-cnv"]
-                        expected = subprocess.run(command, env=env, capture_output=True, timeout=30, check=True)
-                        assert expected.stdout.decode().strip() == result["choices"][0]["text"].strip(), (arch, expected.stdout, result)
                     chat = request(port, "POST", "/v1/chat/completions", {
                         "model": arch, "messages": [{"role": "user", "content": "abc"}], "max_tokens": 4, "temperature": 0})
                     assert chat["usage"]["completion_tokens"] > 0

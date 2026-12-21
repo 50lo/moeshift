@@ -34,7 +34,7 @@ int main() {
     check(seen == std::vector<llama_seq_id>{0, LLAMA_MAX_SEQ - 1});
 
     setenv("LLAMA_KV_GROW", "1", 1);
-    std::unique_ptr<llama_model> model(llama_model_create(LLM_ARCH_LLAMA, llama_model_default_params()));
+    std::unique_ptr<llama_model> model(llama_model_create(LLM_ARCH_QWEN4EXP, llama_model_default_params()));
     auto & hp = model->hparams;
     hp = llama_hparams{};
     hp.n_layer = 1;
