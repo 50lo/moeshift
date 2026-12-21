@@ -21,3 +21,19 @@ Qwen Code's main CLI exposes `grep_search` and its 1.0 preview exposes `Grep`. B
 Start with the name and routing tests. Reuse the [five coding tasks and hidden checks](../benchmarks/agent-tasks/), then add focused fixtures for cross-file symbol discovery, noisy search results, and unknown file locations. Interleave repeated baseline and variant runs with the same model, server configuration, thinking budget, shell approval settings, and starting cache conditions. Use fresh fixture copies for each run.
 
 The [benchmark runner](../benchmarks/agent-tasks.py) already records task correctness, request counts, prefill and generated tokens, and wall time. Add per-call observations for the first discovery tool, shell commands used for search, tool errors and retries, and bytes returned to the model. Compare task pass rates first, then compare costs on tasks both variants complete. A higher share of dedicated tool calls is useful when it saves tokens, turns, time, or approval prompts while preserving correctness.
+
+## Decisions
+
+| Experiment | Decision |
+|---|---|
+| 1. Rename `search` | Rejected |
+| 2. Add one routing sentence | Rejected |
+| 3. Document existing search arguments | Rejected |
+| 4. Show one worked example | Rejected |
+| 5. Add a filename filter | Rejected |
+| 6. Return a little context around matches | Rejected |
+| 7. Offer paths-only search results | Rejected |
+| 8. Make ranged reads easier | Accepted for argument descriptions. Numbered output rejected. |
+| 9. Add filename discovery | Rejected |
+
+The schema-only variant passed all five original coding tasks.
