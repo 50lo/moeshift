@@ -605,8 +605,8 @@ Open points for this workload on the base M1:
 
 - Find what differs when a long `write` call is sent back. A build that logs
   both token sequences at the first difference ran twice without a case.
-- Overlap expert loading with the GPU work of short prompts. Loading takes about
-  half of a short follow-up, one layer at a time.
+- Measure [short-prompt expert read overlap](#short-prompt-ssd-overlap-on-the-m1-pro)
+  on the base M1. Expert loading took about half of a short follow-up there.
 
 ### Settings for agent-sized conversations
 
@@ -905,6 +905,43 @@ the two pairs. Keep keepalive enabled for this workload and prioritize
 combining passes around router publication. Any further keepalive
 comparison should include first-token latency after idle, long-context
 decode and power.
+
+### Short-prompt SSD overlap on the M1 Pro
+
+With 120 protected slots, 65,536 context tokens, Q8_0 KV and zero lookahead
+reads, two interleaved runs per build replayed the same 6,071-token opening
+and five follow-ups with 256 generated tokens per turn. Every prompt and
+reply hash matched. In the overlap build, the CPU queues the actual
+router-selected reads before Metal computes the shared expert.
+
+| Measure | `c38d60c` | Short-prompt overlap |
+|---|---:|---:|
+| Mean prefill for 22 new tokens, six observations | 534.7 ms | 530.8 ms |
+| Mean prefill for 1,067 new tokens, four observations | 3,062.8 ms | 3,066.3 ms |
+| Mean HTTP wall time across all six requests | 79.20 s | 79.00 s |
+| Pooled decode | 29.18 tok/s | 29.23 tok/s |
+| Peak combined router and worker footprint | 7.11 GB | 7.11 GB |
+
+Two interleaved repeats per build with 64-token replies also preserved every
+reply hash. The mean prefill times were:
+
+| New prompt tokens | `c38d60c` | Short-prompt overlap |
+|---:|---:|---:|
+| 22 | 541.5 ms | 529.6 ms |
+| 73 | 888.2 ms | 862.6 ms |
+| 136 | 1,188.8 ms | 1,166.5 ms |
+| 201 | 1,434.4 ms | 1,420.3 ms |
+
+In a separate control with the same graph and read pool, waiting for the
+reads before submitting the shared expert added 49 to 63 ms per follow-up.
+The net gain against `c38d60c` was 12 to 26 ms in the short-batch replay.
+Lowering the existing full-layer read threshold to 17 tokens took 1.44 s
+for the 22-token follow-up versus 0.53 s in one paired diagnostic run.
+
+System swap stayed at 476 MiB. In a separate diagnostic run, the parallel
+read jobs for one 22-token append took 86 ms across the 40 layers. Mode 2
+uses macOS file caching, so these timings reflect the host's warm-cache
+workload.
 
 ### Research references
 
