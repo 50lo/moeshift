@@ -27,23 +27,6 @@ llama_moe_tensor_loader::llama_moe_tensor_loader(llama_model_base & model, llama
         decode_owner[il] = il;
         decode_width[il] = width_of(il);
     }
-    if (model.arch == LLM_ARCH_INKLING2_LOOP && dec_enabled &&
-            std::all_of(decode_width.begin(), decode_width.end(), [](int64_t width) { return width > 15; }) &&
-            std::all_of(layer_c.begin(), layer_c.end(), [](int32_t width) { return width == 12; })) {
-        // Repeated visits spend their existing decode slots on one copy of each expert.
-        std::vector<int> first_visit(model.hparams.n_layer, -1);
-        const int64_t cap = std::min<int64_t>({prefill_cap, model.hparams.n_expert, 1024});
-        for (int il = 0; il < int(model.hparams.n_layer); ++il) {
-            int & first = first_visit[model.moe_physical_layer(il)];
-            if (first < 0) {
-                first = il;
-            } else {
-                decode_owner[il] = first;
-                decode_width[first] = std::min(cap, decode_width[first] + decode_width[il]);
-                decode_width[il] = 0;
-            }
-        }
-    }
 
     const llm_tensor fam_ids[4] = {
         LLM_TENSOR_FFN_GATE_UP_EXPS, LLM_TENSOR_FFN_GATE_EXPS,
@@ -117,7 +100,7 @@ ggml_tensor * llama_moe_tensor_loader::create(const LLM_TN_IMPL & tensor_name,
         }
         // 专家张量的内容来自 experts（运行时 preadv 写入），跟模型文件无关：
         //  - 必须避开 mmap 的文件映射包装（否则启用 mmap 时落进只读映射，写不进去）
-        //  - gguf 里也可能根本没有它（用 strip_experts.py 剥离过），此时按 manifest 合成
+        //  - gguf 里也可能根本没有它，此时按 manifest 合成
         //
         // 这里一律先按「非必需」创建，避免 create_tensor 在 gguf 缺项时直接抛；
         // 找不到来源时再按调用方传的 flags 决定是否报错。

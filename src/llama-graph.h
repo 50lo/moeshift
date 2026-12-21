@@ -48,7 +48,6 @@ enum llm_ffn_op_type {
     LLM_FFN_GEGLU,
     LLM_FFN_REGLU,
     LLM_FFN_SWIGLU_OAI_MOE,
-    LLM_FFN_SITU,
 };
 
 enum llm_ffn_gate_type {

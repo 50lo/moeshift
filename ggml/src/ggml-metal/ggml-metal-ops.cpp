@@ -106,10 +106,6 @@ struct ggml_metal_op {
             (device == GGML_METAL_DEVICE_M4_PRO || device == GGML_METAL_DEVICE_M1_PRO);
     }
 
-    int inkling_fusion_span(int idx) const {
-        return ggml_metal_inkling_fusion_span(gf, idxs[idx], idx_end);
-    }
-
     ggml_metal_device_t  dev;
     ggml_metal_library_t lib;
     ggml_metal_encoder_t enc;
@@ -211,74 +207,6 @@ static bool ggml_metal_op_concurrency_add(ggml_metal_op_t ctx, const ggml_tensor
     return ggml_mem_ranges_add(ctx->mem_ranges, node);
 }
 
-static int ggml_metal_op_inkling_fusion(ggml_metal_op_t ctx, int idx) {
-    const int span = ctx->inkling_fusion_span(idx);
-    if (span == 0) {
-        return 0;
-    }
-    auto * start = ctx->node(idx);
-    auto * out   = ctx->node(idx + span - 1);
-    auto * x     = out->src[2];
-    auto * y     = out->src[3];
-    const bool clip = start->op_params[GGML_INKLING_FUSION_PARAM] == GGML_INKLING_CLIP;
-    if (!x || (!y && (!clip || start->op == GGML_OP_MUL)) ||
-            out->type != GGML_TYPE_F32 || !ggml_is_contiguous(out) ||
-            x->type != GGML_TYPE_F32 || !ggml_is_contiguous(x) || !ggml_are_same_shape(x, out) ||
-            (y && (y->type != GGML_TYPE_F32 || !ggml_is_contiguous(y) || !ggml_are_same_shape(y, out))) ||
-            ggml_nelements(out) > INT32_MAX) {
-        return 0;
-    }
-
-    const char * name = clip ? "kernel_inkling_l2_clip_f32" : "kernel_inkling_situ_f32";
-    auto pipeline = ggml_metal_library_get_pipeline(ctx->lib, name);
-    if (!pipeline.pipeline) {
-        pipeline = ggml_metal_library_compile_pipeline(ctx->lib, name, name, nullptr);
-    }
-    if (!pipeline.pipeline) {
-        return 0;
-    }
-
-    for (int i = 0; i < span; ++i) {
-        if (!ggml_metal_op_concurrency_check(ctx, ctx->node(idx + i))) {
-            ggml_metal_op_concurrency_reset(ctx);
-            break;
-        }
-    }
-    ggml_metal_encoder_set_pipeline(ctx->enc, pipeline);
-    ggml_metal_encoder_set_buffer(ctx->enc, ggml_metal_get_buffer_id(x), 1);
-    ggml_metal_encoder_set_buffer(ctx->enc, ggml_metal_get_buffer_id(y ? y : x), 2);
-    ggml_metal_encoder_set_buffer(ctx->enc, ggml_metal_get_buffer_id(out), 3);
-    if (clip) {
-        ggml_metal_kargs_inkling_clip args = {
-            int(out->ne[0]), int(y != nullptr),
-            ggml_get_op_params_f32(ctx->node(idx + span - 4), 0),
-            ggml_get_op_params_f32(ctx->node(idx + span - 5), 1),
-        };
-        ggml_metal_encoder_set_bytes(ctx->enc, &args, sizeof(args), 0);
-        ggml_metal_encoder_dispatch_threadgroups(ctx->enc, ggml_nrows(out), 1, 1, 32, 1, 1);
-    } else {
-        ggml_metal_kargs_inkling_situ args = {
-            int(ggml_nelements(out)),
-            ggml_get_op_params_f32(start, 0),
-            ggml_get_op_params_f32(ctx->node(idx + 2), 0),
-            ggml_get_op_params_f32(ctx->node(idx + 5), 0),
-            ggml_get_op_params_f32(ctx->node(idx + 7), 0),
-        };
-        ggml_metal_encoder_set_bytes(ctx->enc, &args, sizeof(args), 0);
-        const int nth = std::min(256, ggml_metal_pipeline_max_theads_per_threadgroup(pipeline));
-        ggml_metal_encoder_dispatch_threadgroups(ctx->enc, (args.count + nth - 1)/nth, 1, 1, nth, 1, 1);
-    }
-    for (int i = 0; i < span; ++i) {
-        if (!ggml_metal_op_concurrency_add(ctx, ctx->node(idx + i))) {
-            ggml_metal_op_concurrency_reset(ctx);
-        }
-    }
-    if (ctx->debug_fusion > 0) {
-        GGML_LOG_INFO("%s: %s\n", __func__, name);
-    }
-    return span;
-}
-
 static bool ggml_metal_op_qwen4_missing(const ggml_tensor * node) {
     return node && node->op == GGML_OP_MUL_MAT_ID && node->op_params[GGML_MOE_PHASE_PARAM] == GGML_MOE_PHASE_MISSING;
 }
@@ -325,13 +253,6 @@ static int ggml_metal_op_encode_impl(ggml_metal_op_t ctx, int idx) {
         return 1;
     }
 
-    if (ctx->use_fusion && (node->op_params[GGML_INKLING_FUSION_PARAM] == GGML_INKLING_CLIP ||
-                            node->op_params[GGML_INKLING_FUSION_PARAM] == GGML_INKLING_SITU)) {
-        const int fused = ggml_metal_op_inkling_fusion(ctx, idx);
-        if (fused > 0) {
-            return fused;
-        }
-    }
 
     int n_fuse = 1;
 

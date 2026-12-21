@@ -41,7 +41,6 @@ class Preset:
     expert_bytes: int
 
     total_gb: int
-    template: str | None = None
     revision: str = "main"
     shard_names: tuple[str, ...] = ()
 
@@ -51,7 +50,6 @@ class Preset:
 
 TEMPLATE = Path(__file__).resolve().parents[2] / "moeshift.json"
 QWEN4 = "Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS"
-FLASH = "Qwen3.8-Flash-Next-GSQ-RCO-IQ3_XXS"
 PRESETS = (
     Preset("qwen4-35b-a3b-rco-gsq-iq3-xxs", "IQ3_XXS",
            "ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF", "qwen4exp",
@@ -59,14 +57,6 @@ PRESETS = (
             ("ngram/Qwen4-35B-A3B-ngram-BF16.gguf", 40_960_917_696)), 12_561_940_480, 70,
            revision="5ad37d0645bfce69cab202c1077fad1243e25bed",
            shard_names=(f"{QWEN4}-00001-of-00002.gguf", f"{QWEN4}-00002-of-00002.gguf")),
-    Preset("qwen-3.8-flash-next-rco-gsq-iq3-xxs", "IQ3_XXS",
-           "ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-GGUF", "qwen4exp",
-           ((f"IQ3_XXS/{FLASH}-00001-of-00002.gguf", 47_039_860_096),
-            (f"IQ3_XXS/{FLASH}-00002-of-00002.gguf", 28_800_138_432)), 42_912_972_800, 120),
-    Preset("inkling-2-mini", "UD-Q4_K_XL",
-           "unsloth/Inkling-2-Mini-GGUF", "inkling2_loop",
-           (("Inkling-2-Mini-UD-Q4_K_XL.gguf", 17_629_760_736),), 15_797_846_016, 34,
-           template="inkling-2-mini.json", revision="8078d149286eec7193795413b9e0643da6d11fa1"),
 )
 
 
@@ -512,7 +502,7 @@ def wizard(config_path, repair):
             print("In the JSON file, set args.model to your GGUF path and args.moe-experts for SSD streaming. Save the file, then run moeshift.")
             return False
         preset = PRESETS[selection]
-        config = json.loads(TEMPLATE.with_name(preset.template).read_text()) if preset.template else default_config
+        config = default_config
         folder = Path.home() / ".moeshift/models" / preset.alias
         folder.mkdir(parents=True, exist_ok=True)
         model = select_source(preset, folder, online)

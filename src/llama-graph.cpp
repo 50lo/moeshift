@@ -1524,9 +1524,6 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
 
     if (probs_in == nullptr) {
         logits = build_lora_mm(gate_inp, cur); // [n_expert, n_tokens]
-        if (arch == LLM_ARCH_INKLING2_LOOP && logits->op == GGML_OP_MUL_MAT) {
-            ggml_mul_mat_set_prec(logits, GGML_PREC_F32);
-        }
         cb(logits, "ffn_moe_logits", il);
     } else {
         logits = probs_in;
@@ -1631,12 +1628,8 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
         ggml_tensor * weights_sum = ggml_sum_rows(ctx0, weights); // [1, n_tokens]
         cb(weights_sum, "ffn_moe_weights_sum", il);
 
-        if (arch == LLM_ARCH_INKLING2_LOOP) {
-            weights_sum = ggml_scale_bias(ctx0, weights_sum, 1.0f, 1e-20f);
-        } else {
-            // Avoid division by zero, clamp to smallest number representable by F16
-            weights_sum = ggml_clamp(ctx0, weights_sum, 6.103515625e-5, INFINITY);
-        }
+        // Avoid division by zero, clamp to smallest number representable by F16
+        weights_sum = ggml_clamp(ctx0, weights_sum, 6.103515625e-5, INFINITY);
         cb(weights_sum, "ffn_moe_weights_sum_clamped", il);
 
         weights = ggml_div(ctx0, weights, weights_sum); // [n_expert_used, n_tokens]
@@ -1678,29 +1671,6 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
         rows = ggml_repeat_4d(ctx0, rows, 1, n_expert, n_tokens, 1);
         return ggml_get_rows(ctx0, rows, selected_experts);
     };
-    const auto situ = [&](ggml_tensor * gate, ggml_tensor * up) {
-        const float beta = hparams.situ_beta;
-        const float linear_beta = hparams.situ_linear_beta;
-        gate = ggml_cont(ctx0, gate);
-        up = ggml_cont(ctx0, up);
-        const bool fuse = arch == LLM_ARCH_INKLING2_LOOP && moe_decode_phase && n_tokens == 1;
-        if (fuse) {
-            ggml_build_forward_expand(gf, gate);
-            ggml_build_forward_expand(gf, up);
-        }
-        auto * gate_scaled = ggml_scale(ctx0, gate, 1.0f/beta);
-        auto * act = ggml_scale(ctx0, ggml_tanh(ctx0, gate_scaled), beta);
-        act = ggml_mul(ctx0, act, ggml_sigmoid(ctx0, gate));
-        auto * linear = ggml_scale(ctx0, ggml_tanh(ctx0, ggml_scale(ctx0, up, 1.0f/linear_beta)), linear_beta);
-        auto * out = ggml_mul(ctx0, act, linear);
-        if (fuse) {
-            gate_scaled->op_params[GGML_INKLING_FUSION_PARAM] = GGML_INKLING_SITU;
-            // Keep the inputs live until the fused activation writes its output.
-            out->src[2] = gate;
-            out->src[3] = up;
-        }
-        return out;
-    };
     const auto split_gate_up = [&](ggml_tensor * gate_up) {
         const int64_t n_ff = gate_up->ne[0] / 2;
         auto * gate = ggml_view_3d(ctx0, gate_up, n_ff, gate_up->ne[1], n_tokens, gate_up->nb[1], gate_up->nb[2], 0);
@@ -1740,11 +1710,9 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
 
     const bool split_swiglu = !gate_up_exps && gate_exps && up_exps &&
         !up_exps_b && !gate_exps_b && !up_exps_s && !gate_exps_s && !down_exps_s;
-    const bool split_situ = arch == LLM_ARCH_INKLING2_LOOP && type_op == LLM_FFN_SITU &&
-        gate_up_exps && !gate_up_exps_b;
     if (llm_arch_supports_les(arch) && moe_decode_phase && (n_tokens == 1 || late_weights) &&
         moe_slots && !weight_before_ffn && down_exps && !down_exps_b &&
-        (split_swiglu || split_situ) && loras->empty()) {
+        split_swiglu && loras->empty()) {
         // Only this graph may emit signed readiness IDs; ordinary one-token prefill must not.
         static_assert(sizeof(ggml_map_custom1_op_params) <= GGML_MOE_PIPELINE_PARAM*sizeof(int32_t));
         static_assert(sizeof(ggml_map_custom2_op_params) <= GGML_MOE_PIPELINE_PARAM*sizeof(int32_t));
@@ -1754,7 +1722,6 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
         if (arch == LLM_ARCH_QWEN4EXP && n_expert == 256 && n_embd == 2048 && hparams.n_expert_used == 8) {
             selected_experts_mm->op_params[GGML_MOE_PIPELINE_PARAM] = GGML_MOE_PIPELINE;
         }
-        auto * scale_up = expert_scales(up_exps_s);
         auto * scale_down = expert_scales(down_exps_s);
         auto phase = [&](ggml_moe_phase ready) {
             auto matmul = [&](ggml_tensor * weight, ggml_tensor * input) {
@@ -1762,22 +1729,11 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
                 result->op_params[GGML_MOE_PHASE_PARAM] = ready;
                 return result;
             };
-            ggml_tensor * hidden;
-            if (split_situ) {
-                auto * both = matmul(gate_up_exps, cur);
-                cb(both, ready == GGML_MOE_PHASE_RESIDENT ? "ffn_moe_ready_gate_up" : "ffn_moe_late_gate_up", il);
-                if (scale_up) {
-                    both = ggml_mul(ctx0, both, scale_up);
-                }
-                auto [gate, up] = split_gate_up(both);
-                hidden = situ(gate, up);
-            } else {
-                auto * up = matmul(up_exps, cur);
-                auto * gate = matmul(gate_exps, cur);
-                cb(up, ready == GGML_MOE_PHASE_RESIDENT ? "ffn_moe_ready_up" : "ffn_moe_late_up", il);
-                cb(gate, ready == GGML_MOE_PHASE_RESIDENT ? "ffn_moe_ready_gate" : "ffn_moe_late_gate", il);
-                hidden = ggml_swiglu_split(ctx0, gate, up);
-            }
+            auto * up = matmul(up_exps, cur);
+            auto * gate = matmul(gate_exps, cur);
+            cb(up, ready == GGML_MOE_PHASE_RESIDENT ? "ffn_moe_ready_up" : "ffn_moe_late_up", il);
+            cb(gate, ready == GGML_MOE_PHASE_RESIDENT ? "ffn_moe_ready_gate" : "ffn_moe_late_gate", il);
+            ggml_tensor * hidden = ggml_swiglu_split(ctx0, gate, up);
             auto * down = matmul(down_exps, hidden);
             cb(down, ready == GGML_MOE_PHASE_RESIDENT ? "ffn_moe_ready_down" : "ffn_moe_late_down", il);
             ggml_build_forward_expand(gf, down);
@@ -1923,11 +1879,6 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
                 cur = ggml_gelu(ctx0, cur);
                 cb(cur, "ffn_moe_gelu", il);
             } break;
-        case LLM_FFN_SITU:
-            GGML_ASSERT(has_gate);
-            cur = situ(cur, up);
-            cb(cur, "ffn_moe_situ", il);
-            break;
         case LLM_FFN_SWIGLU_OAI_MOE:
             {
                 // TODO: move to hparams?
