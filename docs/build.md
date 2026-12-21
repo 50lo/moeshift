@@ -74,6 +74,62 @@ model configuration:
 python3 tests/test-moeshift-parent.py build/bin/moeshift "$HOME/.config/moeshift/config.json"
 ```
 
+## Personal Apple Silicon installs from S3
+
+The release Mac needs Python, the existing GGUF Python dependencies, the
+AWS CLI, CMake and the Apple compiler. First publish the Qwen4 GGUF shards
+and already-prepared experts from the standard model library. Pass
+`--model-dir` if those files are elsewhere.
+
+```sh
+python3 scripts/release-moeshift-personal.py --publish-model
+```
+
+This verifies the local model and experts and uploads the two shards, expert
+manifest and packed layers as separate objects. It publishes the file-size
+inventory after verifying anonymous access to each object. The bucket policy
+makes these model objects **anonymously readable**. Keep the model prefix
+stable for this set of files. Use a new prefix when replacing the weights
+or packed format.
+
+Publish the engine and agent separately. Repeat this command for app updates.
+
+```sh
+python3 scripts/release-moeshift-personal.py --upload
+```
+
+Use `--upload` to publish the timestamped archive and replace `install.sh`
+in the `moeshift-agent` bucket. It reads the published inventory and uploads
+only the app bundle and installer. The publisher reads the S3 HTTPS
+endpoint, region and write credentials from the ignored `.env`. Omit
+`--upload` to build a local archive using the local model inventory.
+
+On the destination Mac, download the published installer and run it in one
+command with stock macOS tools. Substitute the public installer URL printed
+by the release.
+
+```sh
+installer=$(mktemp)
+curl -fsSLo "$installer" 'https://S3_HOST/moeshift-agent/install.sh' &&
+  /bin/bash "$installer"
+rm -f "$installer"
+```
+
+This replaces the commands in `~/.local/bin` and the active JSON profile in
+`${XDG_CONFIG_HOME:-~/.config}/moeshift/config.json` without prompting. The
+installed default profile uses the bundled Qwen4 settings and points to the
+normal model library in `~/.moeshift/models`. It uses a 192K window and a
+2,400-second timeout. First use of either command fetches missing packed
+files over HTTPS without S3 credentials. It reuses files of the expected
+size and resumes partial downloads. The engine reads a separate portable
+expert manifest beside the packed layers. Installation leaves existing
+model files and the wizard's original manifest in place. No model downloads
+or expert preparation run during install.
+
+Keep `~/.local/bin` on your shell's `PATH`, or run the commands by absolute
+path. Restart a running server after an update to load the new binary and
+profile.
+
 ## Application version
 
 `moeshift --version` prints the application version from `moeshift-version.txt`.
