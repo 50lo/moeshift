@@ -586,23 +586,6 @@ struct common_params {
     int image_min_tokens = -1;
     int image_max_tokens = -1;
 
-    // omni models (see tools/omni)
-    std::string tts_model                = ""; // TTS weights GGUF
-    std::string apm_model                = ""; // audio encoder GGUF
-    std::string vpm_model                = ""; // vision encoder GGUF
-    std::string projector_model          = ""; // projector GGUF
-    std::string tts_bin_dir              = ""; // directory containing TTS projector/token2wav assets
-    bool vpm_batch_encode                = false; // batch-encode same-size vision slices (off by default; helps large/high-res images)
-
-    // VoxCPM2 TTS
-    std::string voxcpm2_base_lm      = ""; // VoxCPM2 BaseLM GGUF path
-    std::string voxcpm2_acoustic     = ""; // VoxCPM2 Acoustic GGUF path
-    int         voxcpm2_n_gpu_layers = -1; // GPU layers for VoxCPM2 (-1 = all)
-
-    // Apple Neural Engine (CoreML) support
-    std::string vision_coreml_model_path     = ""; // path to CoreML .mlmodelc for vision ANE
-    std::string token2wav_coreml_model_path  = ""; // path to CoreML model (.mlmodelc/.mlpackage) for token2wav DiT
-
     // finetune
     struct lr_opt lr;
     enum ggml_opt_optimizer_type optimizer = GGML_OPT_OPTIMIZER_TYPE_ADAMW;
@@ -629,7 +612,6 @@ struct common_params {
     int32_t cache_ram_mib       = 8192;  // -1 = no limit, 0 - disable, 1 = 1 MiB, etc.
 
     std::string hostname      = "127.0.0.1";
-    std::string public_path   = "";                                                                         // NOLINT
     std::string api_prefix    = "";                                                                         // NOLINT
     std::string chat_template = "";                                                                         // NOLINT
     bool use_jinja = true;                                                                                  // NOLINT
@@ -647,24 +629,10 @@ struct common_params {
 
     std::map<std::string, std::string> default_template_kwargs;
 
-    // UI configs
-    bool ui = true;
-
-    // Deprecated: use ui, ui_mcp_proxy, ui_config_json instead
-    bool webui = ui;
-    bool webui_mcp_proxy = false;
-    std::string webui_config_json;
-
-    bool ui_mcp_proxy = false;
-    std::string ui_config_json;
-
     // "advanced" endpoints are disabled by default for better security
     bool endpoint_slots   = true;
     bool endpoint_props   = false; // only control POST requests, not GET
     bool endpoint_metrics = false;
-
-    // enable built-in tools
-    std::vector<std::string> server_tools;
 
     // router server configs
     std::string models_dir    = ""; // directory containing models for the router server

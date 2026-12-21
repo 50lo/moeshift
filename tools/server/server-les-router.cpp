@@ -1,7 +1,7 @@
 #include "server-les-router.h"
 #include "server-update.h"
 #include "moeshift-version.h"
-#include "server-models.h"
+#include "server-http-proxy.h"
 
 #include <cpp-httplib/httplib.h>
 #include <cerrno>
