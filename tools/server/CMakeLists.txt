@@ -41,7 +41,6 @@ endif()
 configure_file(moeshift-version.h.in moeshift-version.h @ONLY)
 
 add_executable(moeshift
-    server-update.cpp
     server-les.cpp
     server-les-router.cpp
     server-http-proxy.cpp
