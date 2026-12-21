@@ -30,27 +30,6 @@ enum {
     GGML_MOE_PIPELINE = 0x51574e,
     GGML_MOE_SLOT_MARKER = 0x4c4553,
 };
-enum {
-    GGML_INKLING_FUSION_PARAM = 15,
-    GGML_INKLING_CLIP        = 0x49434c,
-    GGML_INKLING_SITU        = 0x495354,
-};
-
-struct ggml_metal_kargs_inkling_clip {
-    int width;
-    int scaled;
-    float threshold;
-    float eps;
-};
-
-struct ggml_metal_kargs_inkling_situ {
-    int count;
-    float inv_beta;
-    float beta;
-    float inv_linear_beta;
-    float linear_beta;
-};
-
 // kernel parameters for mat-mat threadgroups
 //
 // TODO: become function constants

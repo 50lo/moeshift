@@ -311,11 +311,6 @@ std::string common_chat_template_generation_prompt(
     const common_chat_template &          tmpl,
     const autoparser::generation_params & inputs);
 
-std::optional<common_chat_params> common_chat_try_specialized_template(
-        const common_chat_template &          tmpl,
-        const std::string &                   src,
-        autoparser::generation_params & params);
-
 
 // specialized per-task preset
 struct common_chat_prompt_preset {

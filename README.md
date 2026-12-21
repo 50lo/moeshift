@@ -1,22 +1,24 @@
 # MoEShift
 
-**Run LLMs larger than your Mac's memory.**
+MoEShift is a personal inference system for one model on one kind of machine:
+Qwen4-35B-A3B GSQ-RCO IQ3_XXS on an Apple Silicon Mac, with the model's
+experts streamed from the SSD. It has two programs:
 
-MoEShift is an SSD-streaming inference engine for Apple Silicon. It loads model experts on demand, leaving more memory available for your applications.
+- `moeshift`, a localhost HTTP server with an OpenAI-compatible API that
+  handles one inference request at a time.
+- `moeshift-agent`, a command-line coding agent built for this server and
+  this model. [Usage and limits](docs/agent.md)
 
-Run Qwen4-35B-A3B GSQ-RCO IQ3_XXS at **36 tok/s** with just **3.43GB peak RAM** on M5 Pro. In our tests, MoEShift was the fastest inference engine that used the least amount of RAM, compared to Splash.
+It is not a general tool for running local LLMs. Other models, backends and
+user interfaces from the projects it builds on have been removed.
 
-![Qwen4-35B-A3B GSQ-RCO IQ3_XXS writing a story about a self-aware coffee machine in OpenCode](assets/moeshift-opencode-demo.gif)
-
-*Qwen4-35B-A3B GSQ-RCO IQ3_XXS in OpenCode*
-
-## Tests and benchmarks
+## Results
 
 ### Qwen4-35B-A3B on a 24 GB M5 Pro
 
 With the model loaded, MoEShift streamed the first token in **1.33 s** and
-finished a 256-token reply in **7.10 s**. The test used the IQ3_XXS model
-in the demo, with no prompt cache or speculative decoding.
+finished a 256-token reply in **7.10 s**, with no prompt cache or speculative
+decoding.
 
 | Input tokens | Time to first token (TTFT) | Generation | Processing | Peak worker RAM |
 |---:|---:|---:|---:|---:|
@@ -26,46 +28,43 @@ Speeds and latencies are medians of three requests.
 
 ### From launch to the first complete reply
 
-MoEShift streamed Qwen4's experts from SSD, keeping the inference worker's
-peak memory at **3.41 GB** through the first reply.
-Both Macs had an **M5 Pro with a 20-core GPU** and the model files on disk.
-Each fresh server received **522 input tokens** and generated **256 tokens**.
+MoEShift kept the inference worker's peak memory at **3.41 GB** through the
+first reply. Both Macs had an **M5 Pro with a 20-core GPU** and the model
+files on disk. Each fresh server received **522 input tokens** and generated
+**256 tokens**.
 
 | Engine |  Mac RAM | Qwen4 configuration | Peak memory | Launch to full reply |
 |---|---:|---|---:|---:|
 | **MoEShift** | 24 GB | GSQ-RCO IQ3_XXS | **3.41 GB**  | **13.31 s** |
 | [Splash][splash] | 64 GB | MLX 4-bit + DFlash2 | 22.07 GB tracked allocations | 13.73 s |
 
-MoEShift's median covers three launches (13.27–13.91 s). The 
-Splash run loaded all the weights in RAM and took 11.42 s
-to signal readiness and 2.31 s to answer.
-[Qwen4 benchmark setup](configs/README.md#qwen4-gsq-rco-iq3_xxs)
+MoEShift's median covers three launches (13.27–13.91 s). The Splash run loaded
+all the weights in RAM and took 11.42 s to signal readiness and 2.31 s to
+answer. [Benchmark setup](configs/README.md#qwen4-gsq-rco-iq3_xxs)
 
 [splash]: https://huggingface.co/datasets/pratikgx/qwen4-35b-a3b-round2-m5-pro-mac-mini-bench/blob/main/results/fast_splash.json
 
-## Quick start
+Coding-agent and 128K-context measurements on a 16 GB M1 Mac mini are in
+[the agent comparison](docs/agent.md#compared-with-pi) and
+[the Qwen4 coding performance log](docs/qwen4-coding-performance.md).
 
-You'll need an Apple Silicon Mac with at least **8 GB of RAM**.
-Clone the fork and follow the [source build and installation guide](docs/build.md).
+## Set up a new Mac
+
+You need an Apple Silicon Mac with at least **8 GB of RAM** and 70 GB of free
+SSD space. Build from source as described in [docs/build.md](docs/build.md):
 
 ```sh
 git clone https://github.com/50lo/moeshift.git
 cd moeshift
 ```
 
-On first launch, choose Qwen4-35B-A3B GSQ-RCO IQ3_XXS and allow 70 GB of
-free SSD space. MoEShift downloads the model, prepares the expert files
-and starts a localhost server that handles one inference request at a time.
-The model ID is `qwen4-35b-a3b-rco-gsq-iq3-xxs`.
+On first launch `moeshift` opens a setup wizard. It downloads the model from
+Hugging Face, prepares the expert files, writes the configuration and starts
+the server. The model ID is `qwen4-35b-a3b-rco-gsq-iq3-xxs`, and the API is at
+`http://127.0.0.1:8080/v1`.
 
-In OpenCode or another OpenAI-compatible client, set the base URL to
-`http://127.0.0.1:8080/v1` and select the model ID you configured.
-
-## Coding agent
-
-`moeshift-agent` is a small command-line coding agent made for this engine. Run
-it in a project directory: it starts the server if needed, works on the files
-there and asks before it runs shell commands. [Usage and limits](docs/agent.md)
+Then run `moeshift-agent` in a project directory. It starts the server if
+none is running.
 
 ## Configuration
 
@@ -74,8 +73,8 @@ The 192K test peaked at 10.52 GB on an M1 Pro, below the 11 GB process-memory
 limit. Edit the JSON configuration and restart MoEShift to use a smaller window.
 [Configuration reference](configs/README.md)
 
-See the [maintained model and verified workflows](docs/supported-architectures.md) ·
-[Architecture](docs/architecture.md)
+See the [maintained model and verified workflows](docs/supported-architectures.md),
+[architecture](docs/architecture.md) and [tool calls](docs/tool-calls.md).
 
 ## Credits and license
 

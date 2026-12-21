@@ -1767,47 +1767,6 @@ kernel void kernel_sum_rows_impl(
 
 typedef decltype(kernel_sum_rows_impl<float, float>) kernel_sum_rows_t;
 
-// Inkling fusions adapted from Koosh0610/llama.cpp-inkling (MIT).
-kernel void kernel_inkling_l2_clip_f32(
-        constant ggml_metal_kargs_inkling_clip & args,
-        device const float * input,
-        device const float * scale,
-        device       float * out,
-        uint row  [[threadgroup_position_in_grid]],
-        ushort lane [[thread_index_in_simdgroup]]) {
-    input += row * args.width;
-    scale += row * args.width;
-    out   += row * args.width;
-
-    float sum = 0.0f;
-    for (int i = lane; i < args.width; i += 32) {
-        const float x = args.scaled ? input[i] * scale[i] : input[i];
-        sum += x * x;
-    }
-    const float factor = clamp(args.threshold / (sqrt(simd_sum(sum)) + args.eps), 0.0f, 1.0f);
-    for (int i = lane; i < args.width; i += 32) {
-        const float x = args.scaled ? input[i] * scale[i] : input[i];
-        out[i] = x * factor;
-    }
-}
-
-kernel void kernel_inkling_situ_f32(
-        constant ggml_metal_kargs_inkling_situ & args,
-        device const float * gate,
-        device const float * up,
-        device       float * out,
-        uint i [[thread_position_in_grid]]) {
-    if (i >= uint(args.count)) {
-        return;
-    }
-    const float g = gate[i];
-    const float u = up[i];
-    const float act = args.beta * precise::tanh(g * args.inv_beta);
-    const float sigmoid = 1.0f / (1.0f + exp(-g));
-    const float linear = args.linear_beta * precise::tanh(u * args.inv_linear_beta);
-    out[i] = (act * sigmoid) * linear;
-}
-
 template [[host_name("kernel_sum_rows_f32_f32")]]   kernel kernel_sum_rows_t kernel_sum_rows_impl<float,  float>;
 template [[host_name("kernel_sum_rows_f32_f32_4")]] kernel kernel_sum_rows_t kernel_sum_rows_impl<float4, float>;
 

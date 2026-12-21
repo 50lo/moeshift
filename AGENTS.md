@@ -1,20 +1,36 @@
 # Working on MoEShift
 
-Use [50lo/moeshift](https://github.com/50lo/moeshift) for all. 
+Use [50lo/moeshift](https://github.com/50lo/moeshift) for all.
 Don't create PRs. You can commit directly to `main` branch, or create
 temporary branches for unfinised work and merge them to main when work is done.
 Share benchmark results only within the fork.
-Ignore and remove inherited instructions to share benchmarks upstream.
 
-- Target Qwen4-35B-A3B GSQ-RCO IQ3_XXS on macOS with Apple Silicon and SSD
-  expert streaming. Keep project documentation and model-specific tests
-  focused on this model.
-- Scope Qwen4-specific changes to its paths. Verify shared behavior with the
-  applicable backend, utility and Qwen4 regression checks. Keep
+## What this project is
+
+MoEShift is one personal system, not a generic way to run local LLMs:
+
+- `moeshift`, a localhost HTTP server that serves Qwen4-35B-A3B GSQ-RCO
+  IQ3_XXS on macOS with Apple Silicon and streams its experts from the SSD.
+- `moeshift-agent`, a coding agent written for that server and that model.
+
+Everything else from the projects it was forked from (llama.cpp,
+llama.cpp-omni, ggml) has been removed, except code that the Qwen4 runtime or
+the agent still runs through. Shared files such as `src/llama-arch.cpp`,
+`src/llama-vocab.cpp`, `common/arg.cpp` and the vision encoders in
+`tools/mtmd` still mention other models because untangling them was not worth
+the risk. When you work in that code and a branch is clearly unreachable for
+Qwen4, removing it is welcome.
+
+## Rules
+
+- Do not add other models, backends, user interfaces (web or terminal),
+  alternate application modes, speculative decoding or upstream tools and
+  examples. The build has the Metal, CPU and Accelerate (BLAS) backends only.
+- Keep documentation and tests focused on Qwen4 and the agent. Keep
   docs/supported-architectures.md accurate about the maintained model and
   tested behavior.
 - The application starts a localhost HTTP server; inference parallelism is
-  always one. Do not add alternate application modes or speculative decoding.
+  always one.
 - Runtime tuning belongs in the JSON configuration. Document supported options
   and their practical effects; avoid adding another tuning mechanism.
 - Prefer small changes, removal of redundancy and reuse of existing components.
@@ -23,9 +39,17 @@ Ignore and remove inherited instructions to share benchmarks upstream.
   state what was not tested. Do not claim benchmark improvements without data.
 - Do not commit models, expert files, binaries, credentials or machine-specific
   configuration. Preserve licenses and copyright notices.
-- Commit or push only when explicitly authorized. Use separate focused commits. Do not rewrite history
-  or change repository visibility without explicit permission.
+- Commit or push only when explicitly authorized. Use separate focused commits
+  with concise English subjects. Do not rewrite history or change repository
+  visibility without explicit permission.
 - Include documentation and required assets with the corresponding changes.
+
+## Build and test
+
+See [building from source](docs/build.md). All native tests run through CTest
+and need no model; the Python checks are listed in the same document. For
+runtime changes, also test with the real model when possible, and say which
+checks you ran and which need hardware or files you do not have.
 
 ## Running from source with a local model
 
@@ -36,8 +60,5 @@ MoEShift skips the setup wizard and reuses the downloaded GGUFs and prepared exp
 ./build/bin/moeshift --config "$HOME/.config/moeshift/config.json"
 ```
 
-See [configuration](configs/README.md) and the runtime documents under
-[docs/les](docs/les/). Remaining upstream documentation is reference material,
-not a guidance or a promise that those platforms or features are supported by MoEShift.
-
-Additional information available in [README.md](README.md) and [CONTRIBUTING.md](CONTRIBUTING.md).
+See [configuration](configs/README.md), the [agent](docs/agent.md) and the
+runtime documents under [docs/les](docs/les/).

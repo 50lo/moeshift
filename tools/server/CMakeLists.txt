@@ -1,6 +1,6 @@
 include_directories(${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_BINARY_DIR})
 
-# server-context containing the core server logic, used by llama-server and CLI
+# server-context containing the core server logic, used by the moeshift worker
 
 set(TARGET server-context)
 
@@ -15,8 +15,6 @@ add_library(${TARGET} STATIC
     server-common.h
     server-context.cpp
     server-context.h
-    server-tools.cpp
-    server-tools.h
 )
 
 if (BUILD_SHARED_LIBS)
@@ -24,37 +22,10 @@ if (BUILD_SHARED_LIBS)
 endif()
 
 target_include_directories(${TARGET} PUBLIC ../mtmd)
-target_include_directories(${TARGET} PRIVATE ../omni)
-target_include_directories(${TARGET} PRIVATE ../omni/voxcpm2)
 target_include_directories(${TARGET} PRIVATE ${CMAKE_SOURCE_DIR})
-target_link_libraries(${TARGET} PRIVATE llama-common omni mtmd voxcpm2_runtime ${CMAKE_THREAD_LIBS_INIT})
+target_link_libraries(${TARGET} PRIVATE llama-common mtmd ${CMAKE_THREAD_LIBS_INIT})
 
-if (LLAMA_OPENSSL)
-    find_package(OpenSSL)
-endif()
-
-# llama-tts-server executable (standalone VoxCPM2 TTS HTTP API)
-
-set(TARGET_VOXCPM2 llama-tts-server)
-
-add_executable(${TARGET_VOXCPM2} server-voxcpm2.cpp)
-install(TARGETS ${TARGET_VOXCPM2} RUNTIME)
-
-target_link_libraries(${TARGET_VOXCPM2} PRIVATE voxcpm2_runtime llama-common cpp-httplib ${CMAKE_THREAD_LIBS_INIT})
-if (LLAMA_OPENSSL AND OpenSSL_FOUND)
-    target_link_libraries(${TARGET_VOXCPM2} PRIVATE OpenSSL::SSL OpenSSL::Crypto)
-    target_compile_definitions(${TARGET_VOXCPM2} PRIVATE CPPHTTPLIB_OPENSSL_SUPPORT)
-endif()
-target_compile_features(${TARGET_VOXCPM2} PRIVATE cxx_std_17)
-target_include_directories(${TARGET_VOXCPM2} PRIVATE ${CMAKE_SOURCE_DIR})
-target_include_directories(${TARGET_VOXCPM2} PRIVATE ${CMAKE_SOURCE_DIR}/vendor/cpp-httplib)
-target_include_directories(${TARGET_VOXCPM2} PRIVATE ${CMAKE_SOURCE_DIR}/vendor)
-
-# Minimal OpenAI-compatible server using the current server runtime
-
-file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/ui.h"
-    "#pragma once\n"
-)
+# moeshift: localhost OpenAI-compatible server and model worker
 
 # Source archives carry the release version; untagged/dirty checkouts are development builds.
 file(STRINGS "${CMAKE_SOURCE_DIR}/moeshift-version.txt" MOESHIFT_VERSION LIMIT_COUNT 1)
@@ -70,10 +41,9 @@ endif()
 configure_file(moeshift-version.h.in moeshift-version.h @ONLY)
 
 add_executable(moeshift
-    server-update.cpp
     server-les.cpp
     server-les-router.cpp
-    server-models.cpp
+    server-http-proxy.cpp
     server-http.cpp
 )
 set_target_properties(moeshift PROPERTIES OUTPUT_NAME moeshift INSTALL_RPATH "@loader_path/../lib")
@@ -101,7 +71,7 @@ if (APPLE AND GGML_METAL)
 endif()
 
 install(TARGETS moeshift RUNTIME DESTINATION bin COMPONENT moeshift)
-install(FILES ${CMAKE_SOURCE_DIR}/configs/moeshift.json ${CMAKE_SOURCE_DIR}/configs/inkling-2-mini.json
+install(FILES ${CMAKE_SOURCE_DIR}/configs/moeshift.json
     DESTINATION share/moeshift COMPONENT moeshift)
 install(FILES ${CMAKE_SOURCE_DIR}/tools/moe/experts.py ${CMAKE_SOURCE_DIR}/tools/moe/onboarding.py
     DESTINATION share/moeshift/tools/moe COMPONENT moeshift)

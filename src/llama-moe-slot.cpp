@@ -1010,7 +1010,7 @@ install_timing start_demand(
                     }
                     try {
                         const int32_t expect = (llm_arch_supports_les(model.arch) &&
-                            (model.arch == LLM_ARCH_INKLING2_LOOP || !std::getenv("LLAMA_QWEN_SEPARATE_PREFILL_BANKS")))
+                            !std::getenv("LLAMA_QWEN_SEPARATE_PREFILL_BANKS"))
                             ? int32_t(fam[k].first->ne[2])
                             : (layer_width[il] > 0 ? layer_width[il] : decode_window + prefetch_slots);
                         GGML_ASSERT(expect >= layer_width[il] && expect <= n_slots);

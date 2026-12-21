@@ -770,7 +770,7 @@ struct llama_model_base : public llama_model {
 
     /// 为**已从 gguf 剥离**的 MoE 专家张量合成一个占位张量（空内容，待 preadv 填）。
     ///
-    /// gguf 里已经不含专家时（见 tools/omni/moe/strip_experts.py），张量只能按
+    /// gguf 里已经不含专家时，张量只能按
     /// experts manifest 里的形状/类型建出来。仍然放在「自己分配」的 buft 上，
     /// 理由与 create_tensor_own_alloc 相同。
     ggml_tensor * create_expert_tensor_from_manifest(llama_model_loader & ml, const LLM_TN_IMPL & tn, const std::initializer_list<int64_t> & ne, enum ggml_type type);

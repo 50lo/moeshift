@@ -16,18 +16,17 @@ and 6 extra protected slots per decode layer. See the
    and put it next to shard 1. The setup wizard handles this naming when it
    downloads the files or uses a local copy.
 
-2. Prepare and verify the experts. For a Homebrew install, the example below
-   assumes the Qwen4 GGUF shards are in Downloads. Adjust `MODEL` for your file
-   (use the first shard for a split model) and choose a new or empty `EXPERTS`
-   directory. Keep both the GGUF and the prepared files.
+2. Prepare and verify the experts from the source checkout, with the Python
+   environment from the [build instructions](../docs/build.md). The example
+   assumes the GGUF shards are in Downloads. `MODEL` names the first shard;
+   `EXPERTS` must be a new or empty directory. Keep both the GGUF and the
+   prepared files.
 
    ```sh
    MODEL="$HOME/Downloads/Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf"
    EXPERTS="$HOME/.moeshift/models/qwen4-35b-a3b-rco-gsq-iq3-xxs/experts"
-   PREFIX="$(brew --prefix moeshift)"
-   TOOL="$PREFIX/share/moeshift/tools/moe/experts.py"
-   "$PREFIX/libexec/bin/python" "$TOOL" extract --model "$MODEL" --out-dir "$EXPERTS"
-   "$PREFIX/libexec/bin/python" "$TOOL" verify --model "$MODEL" --experts "$EXPERTS"
+   .venv/bin/python tools/moe/experts.py extract --model "$MODEL" --out-dir "$EXPERTS"
+   .venv/bin/python tools/moe/experts.py verify --model "$MODEL" --experts "$EXPERTS"
    ```
 
 3. Open the configuration file printed by the wizard. For the default or XDG location:
@@ -40,10 +39,10 @@ and 6 extra protected slots per decode layer. See the
    replace `model` with the full GGUF path and `moe-experts` with the full path
    to the folder containing `manifest.json`. Use actual paths in JSON:
    `~` and `$HOME` are shell shortcuts and are not expanded there.
-   Keep the existing alias and tuning values. You can remove model configurations you do not use.
+   Keep the existing alias and tuning values.
 
-4. Save the file and run `moeshift`. Use the displayed API URL and the model
-   ID in your client. The first inference request loads the model.
+4. Save the file and run `moeshift` or `moeshift-agent`. The first inference
+   request loads the model.
 
 [qwen4-model]: https://huggingface.co/ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF/resolve/5ad37d0645bfce69cab202c1077fad1243e25bed/Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf?download=true
 [qwen4-ngram]: https://huggingface.co/ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF/resolve/5ad37d0645bfce69cab202c1077fad1243e25bed/ngram/Qwen4-35B-A3B-ngram-BF16.gguf?download=true
@@ -54,7 +53,7 @@ Select Qwen4-35B-A3B GSQ-RCO IQ3_XXS in the wizard or follow the
 [manual setup](#manual-setup). Allow 70 GB on the SSD for both GGUF files and
 the extracted experts.
 
-The [Qwen4 benchmarks](../README.md#tests-and-benchmarks) used this model with
+The [Qwen4 benchmarks](../README.md#results) used this model with
 `args.threads` set to `10`, `env.LLAMA_MOE_PROTECTED_SLOTS` set to `14` and
 `env.LLAMA_MOE_QUIET` set to `0` for diagnostics.
 
@@ -211,7 +210,7 @@ Use the argument names as CLI overrides (`--ctx-size`, `--threads`, etc.).
 set in the model configuration. Stop with Ctrl-C. The worker, its readers and the GPU
 keepalive terminate with the server, including after a forced server exit.
 
-The installed template is `share/moeshift/moeshift.json`. Guided setup writes only the selected model configuration. Manual setup copies both example model configurations and prints the config location. File paths in the generated model configuration are absolute. Downloaded GGUFs and experts live under `~/.moeshift/models/<model-id>/`; local GGUFs stay in place.
+The installed template is `share/moeshift/moeshift.json`. Guided setup fills in the model and expert paths. Manual setup copies the template unchanged and prints the config location. File paths in the generated model configuration are absolute. Downloaded GGUFs and experts live under `~/.moeshift/models/<model-id>/`; local GGUFs stay in place.
 
 Existing configurations are not updated automatically; set `"no-mmap": false` in an existing Qwen4 configuration to enable selective weight mapping.
 

@@ -49,42 +49,39 @@ int main(int argc, char ** argv) {
         baseline.bytes.push_back(uint8_t(byte));
     }
     check(baseline.bytes.size() == 316);
-    for (auto arch : {LLM_ARCH_QWEN2VL, LLM_ARCH_QWEN3VL, LLM_ARCH_QWEN35MOE, LLM_ARCH_QWEN4EXP}) {
-        std::unique_ptr<llama_model> model(llama_model_create(arch, llama_model_default_params()));
-        auto & hp = model->hparams;
-        hp = llama_hparams{};
-        hp.n_layer = 1;
-        hp.n_embd = 32;
-        hp.n_head_arr.fill(1);
-        hp.n_head_kv_arr.fill(1);
-        hp.n_embd_head_k_full = hp.n_embd_head_v_full = 32;
-        hp.rope_type = LLAMA_ROPE_TYPE_IMROPE;
-        state_io expected = baseline;
-        if (arch == LLM_ARCH_QWEN4EXP) {
-            // Preserve the existing Qwen4Exp token,x,y record, including PLE token history.
-            hp.ple_n_heads = 1;
-            const llama_token tok = 42;
-            const auto * data = reinterpret_cast<const uint8_t *>(&tok);
-            expected.bytes.insert(expected.bytes.begin() + 16, data, data + sizeof(tok));
+    std::unique_ptr<llama_model> model(llama_model_create(LLM_ARCH_QWEN4EXP, llama_model_default_params()));
+    auto & hp = model->hparams;
+    hp = llama_hparams{};
+    hp.n_layer = 1;
+    hp.n_embd = 32;
+    hp.n_head_arr.fill(1);
+    hp.n_head_kv_arr.fill(1);
+    hp.n_embd_head_k_full = hp.n_embd_head_v_full = 32;
+    hp.rope_type = LLAMA_ROPE_TYPE_IMROPE;
+    hp.ple_n_heads = 1;
+
+    // Qwen4Exp extends the baseline M-RoPE cell with the PLE token: token,x,y.
+    state_io expected = baseline;
+    const llama_token tok = 42;
+    const auto * data = reinterpret_cast<const uint8_t *>(&tok);
+    expected.bytes.insert(expected.bytes.begin() + 16, data, data + sizeof(tok));
+
+    for (llama_seq_id destination : {-1, 1}) {
+        llama_kv_cache cache(*model, hp, GGML_TYPE_F32, GGML_TYPE_F32, false, false, true,
+                32, 2, 1, 0, LLAMA_SWA_TYPE_NONE, nullptr, nullptr);
+        state_io input = expected;
+        cache.state_read(input, destination, 0);
+        check(input.offset == input.bytes.size());
+        const auto & cells = cache.get_cells(destination == -1 ? 0 : destination);
+        check(cells.pos_get(0) == 5);
+        check(cells.ext_get(0).x == 7 && cells.ext_get(0).y == 11);
+        check(cells.ext_get(0).tok == 42);
+        state_io output;
+        cache.state_write(output, destination, 0);
+        auto wanted = expected.bytes;
+        if (destination != -1) {
+            std::memcpy(wanted.data() + 28, &destination, sizeof(destination));
         }
-        for (llama_seq_id destination : {-1, 1}) {
-            llama_kv_cache cache(*model, hp, GGML_TYPE_F32, GGML_TYPE_F32, false, false, true,
-                    32, 2, 1, 0, LLAMA_SWA_TYPE_NONE, nullptr, nullptr);
-            state_io input = expected;
-            cache.state_read(input, destination, 0);
-            check(input.offset == input.bytes.size());
-            const auto & cells = cache.get_cells(destination == -1 ? 0 : destination);
-            check(cells.pos_get(0) == 5);
-            check(cells.ext_get(0).x == 7 && cells.ext_get(0).y == 11);
-            if (arch == LLM_ARCH_QWEN4EXP) check(cells.ext_get(0).tok == 42);
-            state_io output;
-            cache.state_write(output, destination, 0);
-            auto wanted = expected.bytes;
-            if (destination != -1) {
-                const size_t seq_offset = arch == LLM_ARCH_QWEN4EXP ? 28 : 24;
-                std::memcpy(wanted.data() + seq_offset, &destination, sizeof(destination));
-            }
-            check(output.bytes == wanted);
-        }
+        check(output.bytes == wanted);
     }
 }

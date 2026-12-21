@@ -1362,7 +1362,7 @@ void llama_model_loader::virtualize_expert_tensor(        ggml_tensor * tensor,
     // 把张量从 weights_map 摘掉，这样 load_all_data 不会去 gguf 里找它 —— 专家的
     // 内容来自 experts，由 preadv 运行时写入。
     //
-    // 不检查返回值：gguf 里已经没有专家时（用 strip_experts.py 剥离过），张量是
+    // 不检查返回值：gguf 里已经没有专家时，张量是
     // 按 experts manifest 合成的，本来就不在 weights_map 里。
     weights_map.erase(name);
 

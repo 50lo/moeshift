@@ -17,7 +17,7 @@ protected decode caching and Metal resident/missing execution. Qwen4 skips
 its appended prediction block by default.
 
 See [verified workflows](supported-architectures.md) and
-[model benchmarks](../README.md#tests-and-benchmarks).
+[model benchmarks](../README.md#results).
 
 ## 1. Foundations and design boundaries
 

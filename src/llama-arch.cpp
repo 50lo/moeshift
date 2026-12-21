@@ -323,8 +323,6 @@ static const std::map<llm_kv, const char *> LLM_KV_NAMES = {
     { LLM_KV_LOOP_GATE_RANK,                    "%s.loop.gate_rank"                    },
     { LLM_KV_LOOP_VARYING,                      "%s.loop.varying"                      },
     { LLM_KV_ATTN_RES_BLOCK_SIZE,              "%s.attn_res.block_size"                      },
-    { LLM_KV_ACTIVATION_SITU_BETA,             "%s.activation.situ_beta"                     },
-    { LLM_KV_ACTIVATION_SITU_LINEAR_BETA,      "%s.activation.situ_linear_beta"              },
     // sentence-transformers dense modules feature dims
     { LLM_KV_DENSE_2_FEAT_IN,        "%s.dense_2_feat_in"  },
     { LLM_KV_DENSE_2_FEAT_OUT,       "%s.dense_2_feat_out" },
@@ -1092,5 +1090,5 @@ bool llm_arch_supports_sm_tensor(const llm_arch & arch) {
 }
 
 bool llm_arch_supports_les(const llm_arch & arch) {
-    return arch == LLM_ARCH_QWEN4EXP || arch == LLM_ARCH_QWEN35MOE || arch == LLM_ARCH_INKLING2_LOOP;
+    return arch == LLM_ARCH_QWEN4EXP;
 }
