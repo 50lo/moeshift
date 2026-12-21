@@ -34,6 +34,10 @@ can do anything your account can. `--yes` turns the question off, so use it
 only in a sandbox or on files you can restore. Without a terminal to ask on,
 commands are refused unless `--yes` is set.
 
+Use `read` with a one-based `offset` and a line-count `limit` to read a
+section of a text file. Both are optional. The defaults are line 1 and 200
+lines, subject to the output size limit.
+
 An `AGENTS.md` in the working directory is added to the instructions. It is
 processed at the start of every conversation, so keep it short.
 

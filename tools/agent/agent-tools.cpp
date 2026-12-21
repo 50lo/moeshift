@@ -267,7 +267,9 @@ json agent_tool_definitions() {
     const json text = {{"type", "string"}}, number = {{"type", "integer"}};
     return json::array({
         tool("read", "Read a text file, 200 lines unless limit says otherwise.",
-                {{"path", text}, {"offset", number}, {"limit", number}}, {"path"}),
+                {{"path", text},
+                 {"offset", {{"type", "integer"}, {"description", "First line to read, starting at 1. Defaults to 1."}}},
+                 {"limit", {{"type", "integer"}, {"description", "Maximum lines to read from offset. Defaults to 200."}}}}, {"path"}),
         tool("search", "Find lines matching an extended regular expression in a file or directory.",
                 {{"pattern", text}, {"path", text}}, {"pattern"}),
         tool("edit", "Replace text that occurs exactly once in a file. Keep old short.",
