@@ -73,11 +73,27 @@ zero shared decode slots and `args.spec-type` set to `none`. The 30 extra
 slots over the six-slot preset add about 1.42 GB of expert storage. The
 packed path skips prediction work and reads missing experts on demand.
 
+### 192K context window
+
+The Qwen4 preset uses `args.ctx-size: 196608` (192K tokens), the largest
+verified window. This budget includes the prompt, conversation history and
+generated reply. Reduce `args.ctx-size` to lower memory use on smaller Macs.
+The bundled preset allows 2,400 seconds of HTTP inactivity for long prefills.
+
+On the 32 GB M1 Pro, Release Metal revision `8e6e571` processed a fresh
+193,590-token prompt and three cached follow-ups without truncation. The
+combined router and worker footprint peaked at **10.52 GB (9.80 GiB)**,
+479 MB below the 11 GB process-memory limit. System swap use was unchanged
+before and after. The measured profile used Q8_0 KV, one checkpoint,
+3,072-token prefill batches, pipeline mode 2, 120 protected slots, zero
+lookahead reads and MTP disabled. The measurement covers that profile on
+that machine.
+
 ### Repeated coding requests on a 32 GB Mac
 
 For the packed Qwen4-35B-A3B IQ3_XXS preset, change these three fields in
 the existing model's `env` object. Keep the GGUF and expert paths, the
-65,536-token context and one checkpoint. Restart the server after editing.
+configured context window and one checkpoint. Restart the server after editing.
 
 ```json
 {
@@ -153,8 +169,8 @@ single source of runtime tuning: shell variables starting with `LLAMA_`, `GGML_`
 `LES_` and `MB_` are not inherited by inference workers. The server runs on
 localhost and handles one inference request at a time.
 
-Set `"timeout": 1200` at the JSON root to allow up to 20 minutes of HTTP
-read/write inactivity. `--timeout 1200` overrides this value. This is not a total
+The bundled Qwen4 profile sets `"timeout": 2400` at the JSON root to allow
+up to 40 minutes of HTTP read/write inactivity. `--timeout` overrides this value. This is not a total
 inference deadline. With `"stream": false` (the default), prompt processing and
 generation must finish within the read timeout because the worker waits for the
 complete result before responding. With `"stream": true`, the timeout applies
@@ -169,12 +185,12 @@ The policy scores actual router demand with a 32-step half-life.
 | Setting | Default and purpose |
 |---|---|
 | `host`, `port` | `127.0.0.1`, `8080`; localhost only |
-| `timeout` | `600` seconds; HTTP read/write timeout for the public server, proxy and worker. Integer in `1..2147483`. Increase it for slow prompt processing or long non-streaming responses. |
+| `timeout` | `2400` seconds in the bundled Qwen4 config, `600` when omitted; HTTP read/write timeout for the public server, proxy and worker. Integer in `1..2147483`. Increase it for slow prompt processing or long non-streaming responses. |
 | `args.model`, `args.moe-experts` | First GGUF shard (required); matching expert directory/manifest for SSD profiles |
 | `args.mmproj` | Optional path to the matching GGUF vision projector for image input in chat |
 | `args.spec-type` | Defaults to `none`. Only an explicit `draft-mtp` enables [MTP verification](../docs/les/qwen4-verification.md) on Qwen4 with an appended prediction block. This requires extra worker memory. |
 | `args.alias` | Model ID; must equal its key under `models` |
-| `args.ctx-size`, `args.ctx-checkpoints` | `65536` tokens; `1` checkpoint |
+| `args.ctx-size`, `args.ctx-checkpoints` | `196608` tokens for Qwen4; `1` checkpoint |
 | `args.threads` | `8` CPU threads |
 | `args.prefill-max-tokens` | `3072` tokens per prefill microbatch |
 | `args.moe-prefill-bank`, `args.moe-decode-bank` | `256` prefill slots, `0` shared slots during decode. Larger prefill banks use more RAM. |

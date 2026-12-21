@@ -208,7 +208,22 @@ class AgentTest(unittest.TestCase):
         self.assertIn('HTTP 500: broken', result.stderr)
 
     def test_full_context(self):
-        self.timings = {'cache_n': 64000}
+        self.timings = {'cache_n': 130000}
+        result = self.run_agent(call('read', path='missing'))
+        self.assertEqual((result.returncode, len(self.requests)), (1, 1))
+        self.assertIn('context is full', result.stderr)
+
+    def test_192k_context_limit(self):
+        config = Path(self.config)
+        settings = json.loads(config.read_text())
+        settings['models']['m']['args']['ctx-size'] = 200000
+        config.write_text(json.dumps(settings))
+        self.timings = {'cache_n': 160000}
+        result = self.run_agent(call('read', path='missing'), say('ok'))
+        self.assertEqual((result.returncode, len(self.requests)), (0, 2))
+
+        self.requests.clear()
+        self.timings = {'cache_n': 195000}
         result = self.run_agent(call('read', path='missing'))
         self.assertEqual((result.returncode, len(self.requests)), (1, 1))
         self.assertIn('context is full', result.stderr)

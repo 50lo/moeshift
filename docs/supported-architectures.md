@@ -14,6 +14,9 @@ quantization.
   [repeated coding turns](qwen4-coding-performance.md#m1-pro-follow-up-measurements-and-next-experiments)
   were checked on the M1 Pro. A [128K prompt with follow-up turns](qwen4-coding-performance.md#mac-mini-m1-16-gb-128k)
   was also measured on a 16 GB M1.
+- A [192K window](../configs/README.md#192k-context-window) was verified on the
+  32 GB M1 Pro with a 193,590-token prompt and three cached follow-ups. The
+  combined router and worker peaked at 10.52 GB, below the 11 GB limit.
 - PNG input with a matching vision projector and [explicit MTP verification](les/qwen4-verification.md)
   on text were checked separately.
 

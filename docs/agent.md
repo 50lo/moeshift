@@ -49,7 +49,7 @@ processed at the start of every conversation, so keep it short.
 - **Replies are limited** to 4,096 tokens, 1,024 of them for thinking. The
   server rejects a conversation with a cut-off tool call. The agent leaves such
   a call out and asks the model to continue in smaller steps.
-- **A conversation stops at 65,536 tokens**, or at the configured `ctx-size`
+- **A conversation stops at 196,608 tokens**, or at the configured `ctx-size`
   if that is smaller.
 
 The limits are constants at the top of

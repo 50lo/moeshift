@@ -1,13 +1,13 @@
 {
   "host": "127.0.0.1",
   "port": 8080,
-  "timeout": 600,
+  "timeout": 2400,
   "models": {
     "qwen4-35b-a3b-rco-gsq-iq3-xxs": {
       "args": {
         "model": "/path/to/Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf",
         "moe-experts": "/path/to/experts",
-        "ctx-size": 65536,
+        "ctx-size": 196608,
         "ctx-checkpoints": 1,
         "prefill-max-tokens": 3072,
         "moe-prefill-bank": 256,

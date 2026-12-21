@@ -69,8 +69,10 @@ there and asks before it runs shell commands. [Usage and limits](docs/agent.md)
 
 ## Configuration
 
-To adjust memory use or conversation length, edit the JSON configuration and
-restart MoEShift. [Configuration reference](configs/README.md)
+The Qwen4 preset uses a [192K-token context window](configs/README.md#192k-context-window).
+The 192K test peaked at 10.52 GB on an M1 Pro, below the 11 GB process-memory
+limit. Edit the JSON configuration and restart MoEShift to use a smaller window.
+[Configuration reference](configs/README.md)
 
 See the [maintained model and verified workflows](docs/supported-architectures.md) ·
 [Architecture](docs/architecture.md)

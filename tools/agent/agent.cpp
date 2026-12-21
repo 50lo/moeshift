@@ -34,7 +34,7 @@ namespace {
 namespace fs = std::filesystem;
 using namespace std::chrono_literals;
 
-constexpr int max_context_tokens = 65536;
+constexpr int max_context_tokens = 196608;
 constexpr int max_reply_tokens = 4096;
 constexpr int max_thinking_tokens = 1024;
 constexpr int max_steps = 50;
