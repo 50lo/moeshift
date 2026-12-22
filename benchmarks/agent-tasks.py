@@ -2,7 +2,7 @@
 """Run a coding agent on the tasks in benchmarks/agent-tasks and record passes, tokens and time.
 
 The agent command follows `--`. It starts in a fresh copy of the task files with the prompt
-on stdin, and finds the server in MOESHIFT_URL and the model in MOESHIFT_MODEL. macOS
+on stdin, and finds the server in LODE_URL and the model in LODE_MODEL. macOS
 sandbox-exec limits it to writing in --work and to connecting to the local server."""
 
 import argparse
@@ -82,7 +82,7 @@ def benchmark(args):
     home.mkdir()
     env = {'PATH': ':'.join((str(Path(sys.executable).parent), '/opt/homebrew/bin', '/usr/bin', '/bin', '/usr/sbin', '/sbin')),
            'HOME': str(home), 'TMPDIR': str(work / 'tmp'), 'LANG': 'en_US.UTF-8', 'TERM': 'dumb',
-           'PYTHONDONTWRITEBYTECODE': '1', 'MOESHIFT_URL': f'http://127.0.0.1:{args.port}/v1', 'MOESHIFT_MODEL': model}
+           'PYTHONDONTWRITEBYTECODE': '1', 'LODE_URL': f'http://127.0.0.1:{args.port}/v1', 'LODE_MODEL': model}
     hide = [Path.home() / name for name in SECRETS] + [TASKS]
     report = {'agent': args.name, 'model': model, 'time_limit_s': args.timeout,
               'binary_sha256': hashlib.sha256(Path(args.binary).read_bytes()).hexdigest(), 'tasks': {}}
@@ -118,8 +118,8 @@ def benchmark(args):
 def main():
     names = sorted(path.parent.name for path in TASKS.glob('*/check.py'))
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument('--binary', default='./build/bin/moeshift')
-    parser.add_argument('--config', required=True, help='MoEShift JSON configuration; its first model is used')
+    parser.add_argument('--binary', default='./build/bin/lode-server')
+    parser.add_argument('--config', required=True, help='Lode JSON configuration; its first model is used')
     parser.add_argument('--name', required=True, help='Agent name for the report')
     parser.add_argument('--work', type=Path, required=True, help='New directory for task copies and logs')
     parser.add_argument('--output', type=Path, required=True, help='New JSON report')

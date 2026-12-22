@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Benchmark runner checks with a local fake MoEShift process; no model needed."""
+"""Benchmark runner checks with a local fake Lode process; no model needed."""
 
 import hashlib
 import http.server
@@ -91,7 +91,7 @@ class BenchmarkTest(unittest.TestCase):
         self.events = self.directory / 'events.jsonl'
         self.config = self.directory / 'config.json'
         self.config.write_text(json.dumps({'events': str(self.events)}))
-        self.binary = self.directory / 'fake moeshift'
+        self.binary = self.directory / 'fake lode-server'
         self.binary.write_text(
             f'#!{sys.executable}\nimport runpy, sys\nsys.argv.insert(1, "--fake-server")\n'
             f'runpy.run_path({str(Path(__file__).resolve())!r}, run_name="__main__")\n')

@@ -1,4 +1,4 @@
-// A small coding agent for the MoEShift server. See docs/agent.md.
+// A small coding agent for the Lode server. See docs/agent.md.
 //
 // The conversation only ever grows at its end. The model has recurrent layers, so the server cannot
 // rewind it: changing an earlier message means processing the whole conversation again.
@@ -102,8 +102,8 @@ struct engine {
         _NSGetExecutablePath(nullptr, &size);
         std::vector<char> self(size);
         _NSGetExecutablePath(self.data(), &size);
-        const auto binary = (fs::canonical(self.data()).parent_path() / "moeshift").string();
-        const auto log = (fs::temp_directory_path() / "moeshift-agent-server.log").string();
+        const auto binary = (fs::canonical(self.data()).parent_path() / "lode-server").string();
+        const auto log = (fs::temp_directory_path() / "lode-server.log").string();
 
         posix_spawn_file_actions_t actions;
         posix_spawn_file_actions_init(&actions);
@@ -509,16 +509,16 @@ std::string default_config() {
     const char * xdg = std::getenv("XDG_CONFIG_HOME");
     const char * home = std::getenv("HOME");
     const fs::path base = xdg && *xdg ? fs::path(xdg) : fs::path(home ? home : "") / ".config";
-    return (base / "moeshift/config.json").string();
+    return (base / "lode/config.json").string();
 }
 
 int usage(int code) {
     (code ? std::cerr : std::cout) <<
-        "Usage: moeshift-agent [options] [prompt]\n\n"
+        "Usage: lode [options] [prompt]\n\n"
         "Works on code in the current directory with a local model. Without a prompt it reads\n"
         "prompts from the terminal: /new starts a new conversation, /quit or Ctrl-D leaves,\n"
         "Ctrl-C stops a reply. With a prompt, or one on stdin, it runs once and exits.\n\n"
-        "  --config FILE   MoEShift configuration (default: the one moeshift uses)\n"
+        "  --config FILE   Lode configuration (default: the one lode-server uses)\n"
         "  --model ID      Model ID in that configuration (default: the first)\n"
         "  --no-thinking   Answer without thinking first\n"
         "  --yes           Run shell commands without asking\n";
@@ -564,7 +564,7 @@ int main(int argc, char ** argv) {
     try {
         std::ifstream input(opts.config);
         if (!input) {
-            throw std::runtime_error("Cannot open " + opts.config + ". Run moeshift once to create it, or use --config.");
+            throw std::runtime_error("Cannot open " + opts.config + ". Run lode-server once to create it, or use --config.");
         }
         const auto config = json::parse(input);
         const auto & models = config.at("models");
@@ -604,7 +604,7 @@ int main(int argc, char ** argv) {
         }
         return 0;
     } catch (const std::exception & e) {
-        note(std::string("moeshift-agent: ") + e.what());
+        note(std::string("lode: ") + e.what());
         return 1;
     }
 }

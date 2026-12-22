@@ -113,7 +113,7 @@ From the checkout, reuse the installed configuration and prepared files.
 Start a fresh server for each build and keep the client script identical.
 
 ```sh
-./build/bin/moeshift --config "$HOME/.config/moeshift/config.json"
+./build/bin/lode-server --config "$HOME/.config/lode/config.json"
 ```
 
 In another terminal, run the [edit benchmark](../benchmarks/qwen4-edits.py).
@@ -276,7 +276,7 @@ size of the difference between the builds. The two source runs differ by
 2.4% in prefill and 1.1% in decode and returned the same reply SHA-256.
 The prebuilt report did not record a reply hash.
 
-MoEShift's own footprint leaves room on this machine, but the system file
+Lode's own footprint leaves room on this machine, but the system file
 cache and other applications share the remaining memory. Raising the
 protected slots adds about 47 MB per slot. Check swap after any run that
 changes them.
@@ -481,7 +481,7 @@ The earlier build is `9a7cd17` (`binary_sha256` starts with `1da69e4d`), the
 later one starts with `fb239bfe`. The 6K reports of the earlier build record
 `dirty` because the checkout already had the change.
 The real-weight measurements cover text input. The
-[synthetic Qwen4 inference check](../tests/test-moeshift-inference.py)
+[synthetic Qwen4 inference check](../tests/test-lode-inference.py)
 compares live follow-ups with full prefill on CPU and Metal. MTP keeps
 the checkpoint path.
 
@@ -556,7 +556,7 @@ The first prompt of an agent conversation already saved a checkpoint between
 the instructions and a short user message, but the next follow-up replaced it.
 The server now keeps it, for 63 MiB. One run per case on a server that had
 finished a three-turn conversation, with the tools and instructions of
-`moeshift-agent`:
+`lode`:
 
 | Instructions | Pipeline mode | Read before | Read after | Time before | Time after |
 |---|---:|---:|---:|---:|---:|
@@ -574,7 +574,7 @@ next one there reads 30 of 1,111 tokens. Both replies match a fresh server.
 ### Coding-agent tasks with these changes
 
 The [five tasks](../benchmarks/README.md#coding-agent-tasks) with
-`moeshift-agent`, mode 2 and 60 protected slots, three runs per build, mixed in
+`lode`, mode 2 and 60 protected slots, three runs per build, mixed in
 one session with at least six minutes between runs. "With these changes" has the
 live-state checkpoint, the instructions checkpoint and the exact tool calls:
 

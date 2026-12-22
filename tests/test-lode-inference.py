@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Offline synthetic inference checks; requires the existing gguf-py dependencies.
 
-Usage: python test-moeshift-inference.py BUILD_BIN
+Usage: python test-lode-inference.py BUILD_BIN
 Synthetic weights exercise execution, not model quality or performance.
 """
 import http.client
@@ -131,7 +131,7 @@ def request(port, method, path, body=None):
 
 if __name__ == "__main__":
     binaries = Path(sys.argv[1]).resolve()
-    with tempfile.TemporaryDirectory(prefix="moeshift-inference-") as tmp:
+    with tempfile.TemporaryDirectory(prefix="lode-inference-") as tmp:
         root = Path(tmp)
         path = root / "qwen4.gguf"
         model(path)
@@ -147,7 +147,7 @@ if __name__ == "__main__":
         config.write_text(json.dumps({"host": "127.0.0.1", "port": port, "models": profiles}))
         env = {k: v for k, v in os.environ.items() if not k.startswith(("LLAMA_", "GGML_", "LES_", "MB_"))}
         with (root / "server.log").open("w+", errors="replace") as log:
-            proc = subprocess.Popen([str(binaries / "moeshift"), "--config", str(config)], env=env, stdout=log, stderr=log)
+            proc = subprocess.Popen([str(binaries / "lode-server"), "--config", str(config)], env=env, stdout=log, stderr=log)
             try:
                 deadline = time.monotonic() + 20
                 while True:

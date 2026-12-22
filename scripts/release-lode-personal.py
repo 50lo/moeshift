@@ -62,18 +62,18 @@ def build(args, bundle):
         "-DCMAKE_OSX_ARCHITECTURES=arm64", "-DBUILD_SHARED_LIBS=OFF", "-DGGML_METAL=ON",
         "-DGGML_METAL_EMBED_LIBRARY=ON", "-DGGML_NATIVE=OFF", "-DLLAMA_OPENSSL=OFF",
         "-DLLAMA_BUILD_TESTS=OFF")
-    run("cmake", "--build", args.build_dir, "--target", "moeshift", "moeshift-agent", "-j", str(args.jobs))
-    with tempfile.TemporaryDirectory(prefix="moeshift-install-") as prefix:
-        run("cmake", "--install", args.build_dir, "--component", "moeshift", "--prefix", prefix)
+    run("cmake", "--build", args.build_dir, "--target", "lode-server", "lode", "-j", str(args.jobs))
+    with tempfile.TemporaryDirectory(prefix="lode-install-") as prefix:
+        run("cmake", "--install", args.build_dir, "--component", "lode", "--prefix", prefix)
         # Only the binaries ship: the configuration always comes with the
         # bundle, so the setup wizard and its Python files are not needed.
         (bundle / "bin").mkdir(parents=True)
-        for command in ("moeshift", "moeshift-agent"):
+        for command in ("lode-server", "lode"):
             shutil.copy2(Path(prefix) / "bin" / command, bundle / "bin" / command)
     (bundle / "config.json").write_text(bundle_config(args.config))
-    run(bundle / "bin/moeshift-agent", "--help", stdout=subprocess.DEVNULL)
-    output = subprocess.run((bundle / "bin/moeshift", "--version"), check=True, capture_output=True, text=True).stdout
-    version = output.strip().removeprefix("MoEShift ")
+    run(bundle / "bin/lode", "--help", stdout=subprocess.DEVNULL)
+    output = subprocess.run((bundle / "bin/lode-server", "--version"), check=True, capture_output=True, text=True).stdout
+    version = output.strip().removeprefix("Lode ")
     built = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     (bundle / "release.txt").write_text(f"version {version}\ncommit {git('rev-parse', 'HEAD')}\nbuilt {built}\n")
     return version
@@ -204,9 +204,9 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--upload", action="store_true", help="Publish the small app archive and installer.")
     mode.add_argument("--publish-model", action="store_true", help="Publish the existing GGUF and packed expert files only.")
-    parser.add_argument("--config", type=Path, default=ROOT / "configs/moeshift.json",
+    parser.add_argument("--config", type=Path, default=ROOT / "configs/lode.json",
                         help="Configuration to ship. Its model and expert paths are replaced.")
-    parser.add_argument("--model-dir", type=Path, default=Path.home() / ".moeshift/models" / ALIAS)
+    parser.add_argument("--model-dir", type=Path, default=Path.home() / ".lode/models" / ALIAS)
     parser.add_argument("--env-file", type=Path, default=ROOT / ".env")
     parser.add_argument("--bucket", default="moeshift-agent")
     args = parser.parse_args()
@@ -215,7 +215,7 @@ def main():
     s3 = s3_settings(args)
     model_url = f"{s3[0]}/{MODEL_PREFIX}"
     if args.publish_model:
-        with tempfile.TemporaryDirectory(prefix="moeshift-model-release-") as tmp:
+        with tempfile.TemporaryDirectory(prefix="lode-model-release-") as tmp:
             publish_model(args, s3, model_url, Path(tmp))
         return
     if args.upload and git("status", "--porcelain", "--untracked-files=no"):
@@ -224,11 +224,11 @@ def main():
     with urlopen(f"{model_url}/files.tsv", timeout=30) as response:
         check_index(response.read(16384).decode())
     args.output.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix="moeshift-package-") as tmp:
+    with tempfile.TemporaryDirectory(prefix="lode-package-") as tmp:
         bundle = Path(tmp) / "bundle"
         version = build(args, bundle)
         # '+' in an S3 key is easily read back as a space.
-        archive = args.output / f"moeshift-{version.replace('+', '-')}-darwin-arm64.tar.gz"
+        archive = args.output / f"lode-{version.replace('+', '-')}-darwin-arm64.tar.gz"
         staged_archive = Path(tmp) / archive.name
         run("tar", "-czf", staged_archive, "-C", bundle, ".")
         shutil.move(staged_archive, archive)
@@ -236,9 +236,9 @@ def main():
     checksum.write_text(sha256(archive) + "\n")
     archive_url = f"{s3[0]}/releases/{archive.name}" if args.upload else str(archive.resolve())
     installer = args.output / "install.sh"
-    installer.write_text((SCRIPTS / "install-moeshift-personal.sh").read_text()
-                         .replace("@MOESHIFT_MODEL_URL@", model_url)
-                         .replace("@MOESHIFT_ARCHIVE_URL@", archive_url))
+    installer.write_text((SCRIPTS / "install-lode-personal.sh").read_text()
+                         .replace("@LODE_MODEL_URL@", model_url)
+                         .replace("@LODE_ARCHIVE_URL@", archive_url))
     print(f"Bundle: {archive} ({version})", flush=True)
     if args.upload:
         publish(args, s3, archive, checksum, installer)

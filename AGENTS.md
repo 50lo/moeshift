@@ -1,4 +1,4 @@
-# Working on MoEShift
+# Working on Lode
 
 Use [50lo/moeshift](https://github.com/50lo/moeshift) for all.
 Don't create PRs. You can commit directly to `main` branch, or create
@@ -7,11 +7,11 @@ Share benchmark results only within the fork.
 
 ## What this project is
 
-MoEShift is one personal system, not a generic way to run local LLMs:
+Lode is one personal system, not a generic way to run local LLMs:
 
-- `moeshift`, a localhost HTTP server that serves Qwen4-35B-A3B GSQ-RCO
+- `lode-server`, a localhost HTTP server that serves Qwen4-35B-A3B GSQ-RCO
   IQ3_XXS on macOS with Apple Silicon and streams its experts from the SSD.
-- `moeshift-agent`, a coding agent written for that server and that model.
+- `lode`, a coding agent written for that server and that model.
 
 Everything else from the projects it was forked from (llama.cpp,
 llama.cpp-omni, ggml) has been removed, except code that the Qwen4 runtime or
@@ -54,10 +54,10 @@ checks you ran and which need hardware or files you do not have.
 ## Running from source with a local model
 
 Always launch the source build from the checkout with the existing config so
-MoEShift skips the setup wizard and reuses the downloaded GGUFs and prepared experts.
+Lode skips the setup wizard and reuses the downloaded GGUFs and prepared experts.
 
 ```sh
-./build/bin/moeshift --config "$HOME/.config/moeshift/config.json"
+./build/bin/lode-server --config "$HOME/.config/lode/config.json"
 ```
 
 See [configuration](configs/README.md), the [agent](docs/agent.md) and the

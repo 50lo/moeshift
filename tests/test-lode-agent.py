@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Coding agent checks against a scripted local server; no model needed.
 
-Usage: test-moeshift-agent.py build/bin/moeshift-agent"""
+Usage: test-lode-agent.py build/bin/lode"""
 
 import http.server
 import json
@@ -18,7 +18,7 @@ import threading
 import time
 import unittest
 
-AGENT = Path(sys.argv.pop(1) if len(sys.argv) > 1 else 'build/bin/moeshift-agent').resolve()
+AGENT = Path(sys.argv.pop(1) if len(sys.argv) > 1 else 'build/bin/lode').resolve()
 
 FAKE_SERVER = '''#!{python}
 import http.server, json, os, sys
@@ -232,8 +232,8 @@ class AgentTest(unittest.TestCase):
         bin_dir = self.directory / 'bin'
         bin_dir.mkdir()
         agent = shutil.copy(AGENT, bin_dir)
-        (bin_dir / 'moeshift').write_text(FAKE_SERVER.format(python=sys.executable))
-        (bin_dir / 'moeshift').chmod(0o755)
+        (bin_dir / 'lode-server').write_text(FAKE_SERVER.format(python=sys.executable))
+        (bin_dir / 'lode-server').chmod(0o755)
         self.server.shutdown()
         self.server.server_close()
         result = self.run_agent(agent=agent)

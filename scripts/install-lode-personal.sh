@@ -1,6 +1,6 @@
 #!/bin/bash
-# Install or update the personal MoEShift bundle that
-# scripts/release-moeshift-personal.py published. Uses stock macOS tools only.
+# Install or update the personal Lode bundle that
+# scripts/release-lode-personal.py published. Uses stock macOS tools only.
 #
 #   install.sh                 install the published release and the model
 #   install.sh ARCHIVE         install another release archive (HTTPS URL or absolute path)
@@ -8,12 +8,12 @@
 set -eu
 
 if [[ "$(uname -s)" != Darwin || "$(uname -m)" != arm64 ]]; then
-    echo "This MoEShift bundle requires Apple Silicon macOS." >&2
+    echo "This Lode bundle requires Apple Silicon macOS." >&2
     exit 1
 fi
 
-model_url='@MOESHIFT_MODEL_URL@'
-archive='@MOESHIFT_ARCHIVE_URL@'
+model_url='@LODE_MODEL_URL@'
+archive='@LODE_ARCHIVE_URL@'
 rollback=0
 case "${1:-}" in
     --rollback) rollback=1 ;;
@@ -21,11 +21,11 @@ case "${1:-}" in
     ?*) archive=$1 ;;
 esac
 
-install_dir="$HOME/.local/lib/moeshift-personal"
+install_dir="$HOME/.local/lib/lode-personal"
 bin_dir="$HOME/.local/bin"
-config="${XDG_CONFIG_HOME:-$HOME/.config}/moeshift/config.json"
+config="${XDG_CONFIG_HOME:-$HOME/.config}/lode/config.json"
 alias=qwen4-35b-a3b-rco-gsq-iq3-xxs
-library="$HOME/.moeshift/models/$alias"
+library="$HOME/.lode/models/$alias"
 record="$library/.installed-files.tsv"
 manifest_key=experts/manifest.json
 
@@ -77,7 +77,7 @@ install_model_file() {
     local key=$1 bytes=$2 digest=$3
     local line="$key"$'\t'"$bytes"$'\t'"$digest"
     local target="$library/$key"
-    local partial="$target.moeshift-part"
+    local partial="$target.lode-part"
     # The installed manifest differs from the published one by the model folder.
     if [[ -f "$target" ]] && /usr/bin/grep -Fxq -- "$line" "$record" &&
         [[ "$key" == "$manifest_key" || "$(size_of "$target")" == "$bytes" ]]; then
@@ -132,6 +132,34 @@ install_model() {
     rm -f "$inventory" "$library/experts/moeshift-personal-manifest.json" "$library/.personal-download.lock"
 }
 
+# Move an install made before the rename from MoEShift to Lode.
+migrate_moeshift() {
+    local old_library="$HOME/.moeshift/models/$alias" old_install="$HOME/.local/lib/moeshift-personal" command target
+    if [[ -d "$old_library" && ! -L "$old_library" && ! -e "$library" ]]; then
+        mkdir -p "${library%/*}"
+        /bin/mv "$old_library" "$library"
+        # Its source paths name the old folder; install_model fetches it again.
+        rm -f "$library/experts/manifest.json"
+        rmdir "$HOME/.moeshift/models" "$HOME/.moeshift" 2>/dev/null || true
+        echo "Moved the model to $library"
+    fi
+    for command in moeshift moeshift-agent; do
+        target="$bin_dir/$command"
+        # Symlinks into the old install, or copies of the old launcher.
+        if { [[ -L "$target" && "$(/usr/bin/readlink "$target")" == "$old_install"/* ]]; } ||
+            { [[ -f "$target" && ! -L "$target" ]] && /usr/bin/grep -q moeshift-personal "$target"; }; then
+            rm -f "$target"
+            echo "Removed the old $target command"
+        fi
+    done
+    if [[ -d "$old_install" && ! -L "$old_install" ]]; then
+        rm -rf -- "$old_install"
+    fi
+    if [[ -f "${XDG_CONFIG_HOME:-$HOME/.config}/moeshift/config.json" ]]; then
+        echo "The old configuration in ${XDG_CONFIG_HOME:-$HOME/.config}/moeshift is no longer used."
+    fi
+}
+
 version_of() {
     /usr/bin/sed -n 's/^version //p' "$1/release.txt" 2>/dev/null || true
 }
@@ -156,8 +184,8 @@ activate() {
         ln -sfh "$previous" "$release.previous"
         /bin/mv -fh "$release.previous" "$install_dir/previous"
     fi
-    # The agent starts the moeshift binary next to its own resolved path.
-    for command in moeshift moeshift-agent; do
+    # The agent starts the lode-server binary next to its own resolved path.
+    for command in lode-server lode; do
         ln -sfh "$install_dir/current/bin/$command" "$bin_dir/.$command.link"
         /bin/mv -fh "$bin_dir/.$command.link" "$bin_dir/$command"
     done
@@ -166,7 +194,7 @@ activate() {
         old_version=$(version_of "$previous")
     fi
     new_version=$(version_of "$release")
-    printf 'Installed MoEShift %s%s\n' "$new_version" "${old_version:+ (was $old_version)}"
+    printf 'Installed Lode %s%s\n' "$new_version" "${old_version:+ (was $old_version)}"
 }
 
 # Keep the current and previous releases.
@@ -184,7 +212,7 @@ prune() {
 }
 
 mkdir -p "$install_dir" "$bin_dir" "${config%/*}"
-for destination in "$config" "$install_dir/current" "$install_dir/previous" "$bin_dir/moeshift" "$bin_dir/moeshift-agent"; do
+for destination in "$config" "$install_dir/current" "$install_dir/previous" "$bin_dir/lode-server" "$bin_dir/lode"; do
     no_directory "$destination"
 done
 stage=
@@ -204,6 +232,7 @@ if [[ "$rollback" == 1 ]]; then
     [[ -L "$install_dir/previous" && -d "$install_dir/previous" ]] || die "No previous release to roll back to."
     activate "$(/usr/bin/readlink "$install_dir/previous")"
 else
+    migrate_moeshift
     install_model
     stage=$(mktemp -d "$install_dir/release.XXXXXXXX")
     echo "Downloading ${archive##*/}"
@@ -213,8 +242,8 @@ else
         die "Checksum mismatch for ${archive##*/}. Run the installer again."
     /usr/bin/tar -xzf "$stage/bundle.tar.gz" -C "$stage"
     rm "$stage/bundle.tar.gz" "$stage/bundle.sha256"
-    "$stage/bin/moeshift" --version >/dev/null
-    "$stage/bin/moeshift-agent" --help >/dev/null
+    "$stage/bin/lode-server" --version >/dev/null
+    "$stage/bin/lode" --help >/dev/null
     activate "$stage"
 fi
 prune
@@ -228,13 +257,13 @@ case ":$PATH:" in
                 printf '\n%s\n' "$line" >>"$HOME/.zprofile"
                 echo "Added ~/.local/bin to PATH in ~/.zprofile."
             fi
-            echo "Open a new terminal to run moeshift-agent by name."
+            echo "Open a new terminal to run lode by name."
         else
-            echo "Add $bin_dir to PATH to run moeshift-agent by name."
+            echo "Add $bin_dir to PATH to run lode by name."
         fi
         ;;
 esac
-if /usr/bin/pgrep -x moeshift >/dev/null; then
-    echo "A moeshift server is still running the old version. Stop it with: pkill -x moeshift"
+if /usr/bin/pgrep -x lode-server >/dev/null; then
+    echo "A lode-server process is still running the old version. Stop it with: pkill -x lode-server"
 fi
 echo "Configuration: $config"

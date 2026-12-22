@@ -223,7 +223,7 @@ def extract(args: argparse.Namespace, *, on_layer=None, verbose=True) -> int:
 
     if verbose:
         total = sum(entry["exact_byte_length"] for entry in entries)
-        print(f"moeshift: wrote {len(entries)} tensors in {len(by_layer)} layers ({total} bytes)")
+        print(f"lode-server: wrote {len(entries)} tensors in {len(by_layer)} layers ({total} bytes)")
         print(out_dir / "manifest.json")
     return 0
 
@@ -270,12 +270,12 @@ def verify(args: argparse.Namespace, *, verbose=True) -> int:
         raise SystemExit("manifest tensor set does not match the requested GGUF tensors")
     if verbose:
         mode = "metadata" if args.metadata_only else "metadata and bytes"
-        print(f"moeshift: verified {len(entries)} tensors ({mode})")
+        print(f"lode-server: verified {len(entries)} tensors ({mode})")
     return 0
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="MoEShift: extract and verify expert-major GGUF weights.")
+    parser = argparse.ArgumentParser(description="Lode: extract and verify expert-major GGUF weights.")
     commands = parser.add_subparsers(dest="command", required=True)
 
     extract_parser = commands.add_parser("extract")

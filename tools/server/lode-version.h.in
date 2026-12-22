@@ -1,0 +1,4 @@
+#pragma once
+#ifndef LODE_VERSION
+#define LODE_VERSION "@LODE_VERSION@"
+#endif

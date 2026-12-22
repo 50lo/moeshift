@@ -1,12 +1,12 @@
 # Adaptive prefill
 
-MoEShift uses different expert-memory budgets for reading a prompt (prefill)
+Lode uses different expert-memory budgets for reading a prompt (prefill)
 and generating a reply (decode). This guide describes Qwen4-35B-A3B on
 Apple Silicon with Metal. Inference parallelism is fixed to one.
 
 ## Configuration
 
-Edit the model configuration in `~/.config/moeshift/config.json`:
+Edit the model configuration in `~/.config/lode/config.json`:
 
 | Setting | Default | Effect |
 |---|---:|---|
@@ -157,7 +157,7 @@ The server sets batch and bank budgets in `tools/server/server-les.cpp`.
 With tests enabled in the build:
 
 ```sh
-cmake --build build --target moeshift test-les-active-ranges test-metal-moe-phases -j 8
+cmake --build build --target lode-server test-les-active-ranges test-metal-moe-phases -j 8
 ctest --test-dir build -R '^(test-les-active-ranges|test-metal-moe-phases)$' --output-on-failure
 ```
 

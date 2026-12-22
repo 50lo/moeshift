@@ -36,5 +36,5 @@ Normal worker shutdown signals and joins the thread, including on model-load
 failure. The parent-process guard terminates the inference worker if the main
 server disappears, so its readers and keepalive do not outlive the server.
 
-The process-lifetime check is `tests/test-moeshift-parent.py`; it requires a real
+The process-lifetime check is `tests/test-lode-parent.py`; it requires a real
 model configuration and tests parent termination with keepalive enabled.

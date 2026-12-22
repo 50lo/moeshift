@@ -2,7 +2,7 @@
 
 Qwen4-35B-A3B uses a two-tier, demand-scored LRFU decode cache.
 Configure it inside the model configuration's `env` object in
-`~/.config/moeshift/config.json`:
+`~/.config/lode/config.json`:
 
 ```json
 {

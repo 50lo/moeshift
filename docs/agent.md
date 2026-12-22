@@ -1,18 +1,18 @@
 # Coding agent
 
-`moeshift-agent` is a small command-line coding agent for the MoEShift server.
+`lode` is a small command-line coding agent for the Lode server.
 It works on the files in the current directory. It is a separate program, so
 the server itself keeps its single mode.
 
 ```sh
-cmake --build build --target moeshift moeshift-agent -j 8
+cmake --build build --target lode-server lode -j 8
 cd /path/to/project
-/path/to/moeshift/build/bin/moeshift-agent
+/path/to/checkout/build/bin/lode
 ```
 
-It reads the same configuration as `moeshift` (`--config` selects another
+It reads the same configuration as `lode-server` (`--config` selects another
 file) and uses the first model in it unless `--model` names one. It connects to
-the server on the configured port. If none is running, it starts the `moeshift`
+the server on the configured port. If none is running, it starts the `lode-server`
 next to it and stops that server when it exits.
 
 | Input | Effect |
@@ -73,8 +73,8 @@ that lets a follow-up
 | Agent | Passed | Total time | Reading | Writing | Tokens read | Tokens written |
 |---|---:|---:|---:|---:|---:|---:|
 | Pi 1.5.0 | 15 of 15 | 738 s (668 to 795) | 199 s | 535 s | 23,518 | 7,053 |
-| `moeshift-agent` | 15 of 15 | 539 s (527 to 549) | 151 s | 384 s | 15,283 | 5,055 |
-| `moeshift-agent`, live state | 15 of 15 | 504 s (472 to 542) | 135 s | 365 s | 12,114 | 4,788 |
+| `lode` | 15 of 15 | 539 s (527 to 549) | 151 s | 384 s | 15,283 | 5,055 |
+| `lode`, live state | 15 of 15 | 504 s (472 to 542) | 135 s | 365 s | 12,114 | 4,788 |
 
 In the first two rows, writing the module takes the largest share of the
 difference: 230 s against 381 s. On the other four tasks together the agent
@@ -87,7 +87,7 @@ Python tasks say little about larger projects or other languages.
 The focused test uses a scripted server and needs no model:
 
 ```sh
-python3 tests/test-moeshift-agent.py build/bin/moeshift-agent
+python3 tests/test-lode-agent.py build/bin/lode
 ```
 
 [benchmarks/agent-tasks.py](../benchmarks/agent-tasks.py) runs five small coding
@@ -96,8 +96,8 @@ takes any agent command, which allows a comparison with other agents:
 
 ```sh
 python3 benchmarks/agent-tasks.py --config /path/to/config.json \
-  --name moeshift-agent --work /tmp/agent-run --output /tmp/agent-run.json \
-  -- "$PWD/build/bin/moeshift-agent" --config /path/to/config.json --yes
+  --name lode --work /tmp/agent-run --output /tmp/agent-run.json \
+  -- "$PWD/build/bin/lode" --config /path/to/config.json --yes
 ```
 
 Each task is a directory in `benchmarks/agent-tasks` with the prompt, the

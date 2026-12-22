@@ -145,8 +145,8 @@ def benchmark(args):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--binary', default='./build/bin/moeshift')
-    parser.add_argument('--config', required=True, help='MoEShift JSON configuration; its first model is measured')
+    parser.add_argument('--binary', default='./build/bin/lode-server')
+    parser.add_argument('--config', required=True, help='Lode JSON configuration; its first model is measured')
     parser.add_argument('--port', type=int, help='Local server port (default: the configured port)')
     parser.add_argument('--output', type=Path, required=True, help='New JSON report, for example under benchmarks/results/')
     parser.add_argument('--server-log', type=Path, default=ROOT / 'build/bench/server.log',

@@ -91,7 +91,7 @@ function(llama_build_and_test source)
     set_property(TEST ${TEST_TARGET} PROPERTY LABELS ${LLAMA_TEST_LABEL})
 endfunction()
 
-# Chat template, tool-call and reasoning parsing used by moeshift-agent
+# Chat template, tool-call and reasoning parsing used by lode
 llama_build_and_test(test-reasoning-budget.cpp)
 llama_build_and_test(test-grammar-parser.cpp)
 llama_build_and_test(test-grammar-integration.cpp)

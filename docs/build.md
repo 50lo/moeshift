@@ -1,4 +1,4 @@
-# Build MoEShift from source
+# Build Lode from source
 
 Requires Apple Silicon, Apple Command Line Tools and CMake. Python 3.10+ is
 needed for the setup wizard, expert preparation and the Python checks. The
@@ -11,10 +11,10 @@ cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF \
   -DLLAMA_OPENSSL=OFF -DLLAMA_BUILD_TESTS=ON \
   -DCMAKE_INSTALL_PREFIX="$HOME/.local"
 cmake --build build -j 8
-cmake --install build --component moeshift
+cmake --install build --component lode
 ```
 
-The build contains `moeshift`, `moeshift-agent` and the tests. The install
+The build contains `lode-server`, `lode` and the tests. The install
 step copies the server, the [coding agent](agent.md), the default
 configuration and the setup and expert preparation scripts. The setup wizard
 runs with `python3` from `PATH`, so activate a Python environment with the
@@ -24,7 +24,7 @@ GGUF dependencies before the first run:
 python3 -m venv .venv
 .venv/bin/python -m pip install ./gguf-py
 source .venv/bin/activate
-~/.local/bin/moeshift
+~/.local/bin/lode-server
 ```
 
 The first run sets up Qwen4 and starts the server. Later launches use the
@@ -47,11 +47,11 @@ and the chat template and tool-call parsing that the agent relies on
 
 ```sh
 ctest --test-dir build --output-on-failure
-PYTHONDONTWRITEBYTECODE=1 python3 tests/test-moeshift-router.py build/bin/moeshift
-PYTHONDONTWRITEBYTECODE=1 python3 tests/test-moeshift-agent.py build/bin/moeshift-agent
+PYTHONDONTWRITEBYTECODE=1 python3 tests/test-lode-router.py build/bin/lode-server
+PYTHONDONTWRITEBYTECODE=1 python3 tests/test-lode-agent.py build/bin/lode
 PYTHONDONTWRITEBYTECODE=1 python3 tests/test-benchmarks.py
-.venv/bin/python tests/test-moeshift-onboarding.py
-.venv/bin/python tests/test-moeshift-inference.py build/bin
+.venv/bin/python tests/test-lode-onboarding.py
+.venv/bin/python tests/test-lode-inference.py build/bin
 ```
 
 Run `test-benchmarks.py` in the foreground: started in the background, the
@@ -71,18 +71,18 @@ The parent-lifetime check needs the real model. It takes the executable and a
 model configuration:
 
 ```sh
-python3 tests/test-moeshift-parent.py build/bin/moeshift "$HOME/.config/moeshift/config.json"
+python3 tests/test-lode-parent.py build/bin/lode-server "$HOME/.config/lode/config.json"
 ```
 
 ## Personal Apple Silicon installs from S3
 
-These two scripts install a prebuilt MoEShift and the prepared Qwen4 model on
+These two scripts install a prebuilt Lode and the prepared Qwen4 model on
 other Macs from an S3-compatible bucket. A source build does not need them:
-without a configuration, `moeshift` runs the setup wizard, which downloads the
+without a configuration, `lode-server` runs the setup wizard, which downloads the
 model from Hugging Face and prepares the experts.
 
 The release Mac needs Python, the GGUF Python dependencies, the AWS CLI, CMake
-and the Apple compiler. `scripts/release-moeshift-personal.py` reads the S3
+and the Apple compiler. `scripts/release-lode-personal.py` reads the S3
 HTTPS endpoint, region and write credentials from the ignored `.env`
 (`S3_URL`, `S3_REGION`, `S3_KEY_ID`, `S3_ACCESS_KEY`). The bucket
 (`moeshift-agent` unless `--bucket` says otherwise) must be anonymously
@@ -95,7 +95,7 @@ It reads the prepared model from the standard model library; pass
 `--model-dir` if the files are elsewhere.
 
 ```sh
-python3 scripts/release-moeshift-personal.py --publish-model
+python3 scripts/release-lode-personal.py --publish-model
 ```
 
 It verifies the local shards and experts, then uploads the two shards, the
@@ -113,14 +113,14 @@ Repeat this for every app or configuration update. Commit first: `--upload`
 refuses to run with tracked changes, so each release matches a commit.
 
 ```sh
-python3 scripts/release-moeshift-personal.py --upload
+python3 scripts/release-lode-personal.py --upload
 ```
 
 It builds a portable Release binary (`GGML_NATIVE=OFF`, static libraries,
-embedded Metal library) and packs `bin/moeshift`, `bin/moeshift-agent`,
+embedded Metal library) and packs `bin/lode-server`, `bin/lode`,
 `config.json` and `release.txt` (version, commit and build time) into
-`releases/moeshift-<version>-darwin-arm64.tar.gz`, next to a `.sha256` file.
-`config.json` is `configs/moeshift.json` with the model paths replaced by
+`releases/lode-<version>-darwin-arm64.tar.gz`, next to a `.sha256` file.
+`config.json` is `configs/lode.json` with the model paths replaced by
 `@MODEL_DIR@`; pass `--config FILE` to ship another configuration. Last, it
 replaces `install.sh` at the bucket root. The release stops if the published
 `files.tsv` is missing or has no checksums. Without `--upload`, the script
@@ -140,26 +140,32 @@ rm -f "$installer"
 
 The installer:
 
-1. Downloads the model into `~/.moeshift/models/qwen4-35b-a3b-rco-gsq-iq3-xxs`,
-   the folder the wizard uses. Each file downloads to a `.moeshift-part` file,
+1. Downloads the model into `~/.lode/models/qwen4-35b-a3b-rco-gsq-iq3-xxs`,
+   the folder the wizard uses. Each file downloads to a `.lode-part` file,
    resumes after an interruption, and takes its real name only after its
    SHA-256 matches. Verified files are listed in `.installed-files.tsv` in that
    folder and are skipped by later updates; a file that is not listed, such as
    one the wizard made, is hashed once. The expert manifest is written with the
    local model folder in place of `@MODEL_DIR@`, as the wizard would write it.
 2. Downloads the release archive, checks its SHA-256 and unpacks it into a new
-   folder under `~/.local/lib/moeshift-personal`.
-3. Replaces `${XDG_CONFIG_HOME:-~/.config}/moeshift/config.json` with the
+   folder under `~/.local/lib/lode-personal`.
+3. Replaces `${XDG_CONFIG_HOME:-~/.config}/lode/config.json` with the
    release's configuration, without prompting.
-4. Points `current` at the new release and `~/.local/bin/moeshift` and
-   `~/.local/bin/moeshift-agent` at its binaries, keeps the replaced release as
+4. Points `current` at the new release and `~/.local/bin/lode-server` and
+   `~/.local/bin/lode` at its binaries, keeps the replaced release as
    `previous` and deletes older ones.
 5. Adds `~/.local/bin` to `PATH` in `~/.zprofile` when zsh is the login shell
    and the folder is not on `PATH`.
 
-Afterwards, run `moeshift-agent` in a project. It reads the configuration and
+On a Mac installed before the rename from MoEShift, the installer first moves
+`~/.moeshift/models/qwen4-35b-a3b-rco-gsq-iq3-xxs` to the new folder and
+fetches the expert manifest again, removes the old `moeshift` and
+`moeshift-agent` commands and `~/.local/lib/moeshift-personal`, and reports the
+old configuration folder, which it leaves in place.
+
+Afterwards, run `lode` in a project. It reads the configuration and
 starts the server itself. A running server keeps the old version: the
-installer says so, and `pkill -x moeshift` stops it.
+installer says so, and `pkill -x lode-server` stops it.
 
 `/bin/bash "$installer" ARCHIVE` installs another archive, given as an HTTPS
 URL or an absolute path, with its `.sha256` file beside it.
@@ -169,10 +175,10 @@ installer again; it continues from the files already verified.
 
 ## Application version
 
-`moeshift --version` prints the application version from `moeshift-version.txt`.
+`lode-server --version` prints the application version from `lode-version.txt`.
 This filename deliberately avoids shadowing the C++ `<version>` header on macOS.
 Source archives use that version directly. Git checkouts whose HEAD is not exactly
 `v<version>` or have tracked modifications append `-dev` and the short commit,
 such as `0.1.0-alpha.8-dev+57d1efa`, plus `.dirty` when tracked files are
 modified. Reconfigure CMake after changing tags or checkout state. Existing
-upstream build numbers remain independent of the MoEShift application version.
+upstream build numbers remain independent of the Lode application version.

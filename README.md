@@ -1,20 +1,23 @@
-# MoEShift
+# Lode
 
-MoEShift is a personal inference system for one model on one kind of machine:
+Lode is a personal inference system for one model on one kind of machine:
 Qwen4-35B-A3B GSQ-RCO IQ3_XXS on an Apple Silicon Mac, with the model's
 experts streamed from the SSD. It has two programs:
 
-- `moeshift`, a localhost HTTP server with an OpenAI-compatible API that
+- `lode-server`, a localhost HTTP server with an OpenAI-compatible API that
   handles one inference request at a time.
-- `moeshift-agent`, a command-line coding agent built for this server and
+- `lode`, a command-line coding agent built for this server and
   this model. [Usage and limits](docs/agent.md)
 
-It is not a general tool for running local LLMs. Other models, backends and
-user interfaces from the projects it builds on have been removed.
+It is not a general tool for running local LLMs. Lode is a fork of
+[MoEShift](https://github.com/davide-troiani/moeshift), which supports more models and platforms. Other models,
+backends and user interfaces from the projects it builds on have been removed.
 
 ## Results
 
 ### Qwen4-35B-A3B on a 24 GB M5 Pro
+
+These two measurements come from upstream MoEShift, before the fork.
 
 With the model loaded, MoEShift streamed the first token in **1.33 s** and
 finished a 256-token reply in **7.10 s**, with no prompt cache or speculative
@@ -58,19 +61,19 @@ git clone https://github.com/50lo/moeshift.git
 cd moeshift
 ```
 
-On first launch `moeshift` opens a setup wizard. It downloads the model from
+On first launch `lode-server` opens a setup wizard. It downloads the model from
 Hugging Face, prepares the expert files, writes the configuration and starts
 the server. The model ID is `qwen4-35b-a3b-rco-gsq-iq3-xxs`, and the API is at
 `http://127.0.0.1:8080/v1`.
 
-Then run `moeshift-agent` in a project directory. It starts the server if
+Then run `lode` in a project directory. It starts the server if
 none is running.
 
 ## Configuration
 
 The Qwen4 preset uses a [192K-token context window](configs/README.md#192k-context-window).
 The 192K test peaked at 10.52 GB on an M1 Pro, below the 11 GB process-memory
-limit. Edit the JSON configuration and restart MoEShift to use a smaller window.
+limit. Edit the JSON configuration and restart `lode-server` to use a smaller window.
 [Configuration reference](configs/README.md)
 
 See the [maintained model and verified workflows](docs/supported-architectures.md),
@@ -78,7 +81,8 @@ See the [maintained model and verified workflows](docs/supported-architectures.m
 
 ## Credits and license
 
-MoEShift builds on [tc-mb/llama.cpp-omni](https://github.com/tc-mb/llama.cpp-omni),
+Lode is forked from [MoEShift](https://github.com/davide-troiani/moeshift) by Davide Troiani,
+which builds on [tc-mb/llama.cpp-omni](https://github.com/tc-mb/llama.cpp-omni),
 [llama.cpp](https://github.com/ggml-org/llama.cpp) and
 [ggml](https://github.com/ggml-org/ggml).
 

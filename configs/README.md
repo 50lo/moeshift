@@ -1,4 +1,4 @@
-# MoEShift configuration
+# Lode configuration
 
 Select Qwen4-35B-A3B GSQ-RCO IQ3_XXS in the wizard to prepare its
 SSD-streamed expert files. Its model ID and alias are
@@ -24,7 +24,7 @@ and 6 extra protected slots per decode layer. See the
 
    ```sh
    MODEL="$HOME/Downloads/Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf"
-   EXPERTS="$HOME/.moeshift/models/qwen4-35b-a3b-rco-gsq-iq3-xxs/experts"
+   EXPERTS="$HOME/.lode/models/qwen4-35b-a3b-rco-gsq-iq3-xxs/experts"
    .venv/bin/python tools/moe/experts.py extract --model "$MODEL" --out-dir "$EXPERTS"
    .venv/bin/python tools/moe/experts.py verify --model "$MODEL" --experts "$EXPERTS"
    ```
@@ -32,7 +32,7 @@ and 6 extra protected slots per decode layer. See the
 3. Open the configuration file printed by the wizard. For the default or XDG location:
 
    ```sh
-   open -e "${XDG_CONFIG_HOME:-$HOME/.config}/moeshift/config.json"
+   open -e "${XDG_CONFIG_HOME:-$HOME/.config}/lode/config.json"
    ```
 
    Under `models`, find `qwen4-35b-a3b-rco-gsq-iq3-xxs`. In its `args`,
@@ -41,7 +41,7 @@ and 6 extra protected slots per decode layer. See the
    `~` and `$HOME` are shell shortcuts and are not expanded there.
    Keep the existing alias and tuning values.
 
-4. Save the file and run `moeshift` or `moeshift-agent`. The first inference
+4. Save the file and run `lode-server` or `lode`. The first inference
    request loads the model.
 
 [qwen4-model]: https://huggingface.co/ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF/resolve/5ad37d0645bfce69cab202c1077fad1243e25bed/Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf?download=true
@@ -124,7 +124,7 @@ Download [the Qwen4-35B-A3B BF16 vision projector](https://huggingface.co/ISTA-D
 Add `"mmproj": "/path/to/mmproj-Qwen4-35B-A3B-BF16.gguf"` to `args` for your existing
 Qwen4-35B-A3B model. Keep the existing model ID, GGUF shards and expert
 directory. Relative projector paths resolve from the configuration file.
-MoEShift loads the projector with the model on the first request. The
+Lode loads the projector with the model on the first request. The
 projector and its working buffers require additional memory.
 
 On `POST /v1/chat/completions`, send an array of `text` and `image_url`
@@ -158,9 +158,9 @@ with the same alias. Set `"stream": true` in the request for SSE output.
 
 ## Configuration reference
 
-Lookup order: explicit `--config FILE`, `moeshift.json` in the current directory,
-`$XDG_CONFIG_HOME/moeshift/config.json`
-(or `~/.config/moeshift/config.json`). When none exists, an interactive launch opens the setup wizard.
+Lookup order: explicit `--config FILE`, `lode.json` in the current directory,
+`$XDG_CONFIG_HOME/lode/config.json`
+(or `~/.config/lode/config.json`). When none exists, an interactive launch opens the setup wizard.
 Model file paths resolve relative to the configuration file.
 
 Command-line settings apply to every configured model. The JSON configuration is the
@@ -210,11 +210,11 @@ Use the argument names as CLI overrides (`--ctx-size`, `--threads`, etc.).
 set in the model configuration. Stop with Ctrl-C. The worker, its readers and the GPU
 keepalive terminate with the server, including after a forced server exit.
 
-The installed template is `share/moeshift/moeshift.json`. Guided setup fills in the model and expert paths. Manual setup copies the template unchanged and prints the config location. File paths in the generated model configuration are absolute. Downloaded GGUFs and experts live under `~/.moeshift/models/<model-id>/`; local GGUFs stay in place.
+The installed template is `share/lode/lode.json`. Guided setup fills in the model and expert paths. Manual setup copies the template unchanged and prints the config location. File paths in the generated model configuration are absolute. Downloaded GGUFs and experts live under `~/.lode/models/<model-id>/`; local GGUFs stay in place.
 
 Existing configurations are not updated automatically; set `"no-mmap": false` in an existing Qwen4 configuration to enable selective weight mapping.
 
-An invalid user configuration can be reconfigured interactively. MoEShift reports the reason and saves the original next to the replacement. For unattended startup, supply an existing configuration or pass `--config FILE`.
+An invalid user configuration can be reconfigured interactively. Lode reports the reason and saves the original next to the replacement. For unattended startup, supply an existing configuration or pass `--config FILE`.
 
 ## Selective weight mapping
 

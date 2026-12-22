@@ -31,7 +31,7 @@ def fake_worker():
         args[key] = True if key == "--no-mmap" else next(values)
     if args["--model"].endswith("fail.gguf"):
         return 1
-    log_path = os.environ["MOESHIFT_ROUTER_TEST_LOG"]
+    log_path = os.environ["LODE_ROUTER_TEST_LOG"]
 
     def log(event):
         with open(log_path, "a") as output:
@@ -94,7 +94,7 @@ class RouterFixture(unittest.TestCase):
         )
         worker.chmod(0o755)
         self.port = free_port()
-        example = json.loads((Path(__file__).resolve().parents[1] / "configs/moeshift.json").read_text())
+        example = json.loads((Path(__file__).resolve().parents[1] / "configs/lode.json").read_text())
         profile = example["models"]["qwen4-35b-a3b-rco-gsq-iq3-xxs"]
         self.config = {"binary": str(worker), "host": "127.0.0.1", "port": self.port, "models": {}}
         for name, ctx in (("a", 2048), ("b", 4096), ("fail", 2048)):
@@ -114,7 +114,7 @@ class RouterFixture(unittest.TestCase):
         self.path.write_text(json.dumps(self.config))
         self.log = open(self.root / "router.log", "w+")
         self.addCleanup(self.log.close)
-        env = dict(os.environ, MOESHIFT_ROUTER_TEST_LOG=str(self.events), LLAMA_MOE_F_NOCACHE="1",
+        env = dict(os.environ, LODE_ROUTER_TEST_LOG=str(self.events), LLAMA_MOE_F_NOCACHE="1",
                    LLAMA_MOE_PROTECTED_POLICY="ignored", LLAMA_ARG_THREADS="999",
                    LLAMA_LES_DECODE_BANK="511", LLAMA_KV_GROW="0",
                    LLAMA_GRAPH_REUSE_DISABLE="1", LLAMA_QWEN_SEPARATE_PREFILL_BANKS="1",
@@ -195,7 +195,7 @@ class RouterTest(RouterFixture):
         self.proc = subprocess.Popen(
             [BINARY, "--config", str(self.path), "--ctx-size", "8192", "--timeout", "1200",
              "--moe-protected-slots", "23", "--moe-decode-window", "12"],
-            env=dict(os.environ, MOESHIFT_ROUTER_TEST_LOG=str(self.events)),
+            env=dict(os.environ, LODE_ROUTER_TEST_LOG=str(self.events)),
             stdout=self.log, stderr=self.log)
         deadline = time.monotonic() + 5
         while time.monotonic() < deadline:
@@ -282,17 +282,17 @@ class RouterTest(RouterFixture):
         with self.assertRaises(ProcessLookupError):
             os.kill(pid, 0)
 
-    def test_logs_identify_moeshift(self):
+    def test_logs_identify_lode_server(self):
         self.infer("a")
         self.stop()
         self.log.seek(0)
         output = self.log.read()
-        self.assertIn("moeshift", output)
-        self.assertIn(f"moeshift: Ready. Listening on http://127.0.0.1:{self.port}/v1 with a b fail", output)
-        self.assertNotIn("moeshift models:", output)
+        self.assertIn("lode-server", output)
+        self.assertIn(f"lode-server: Ready. Listening on http://127.0.0.1:{self.port}/v1 with a b fail", output)
+        self.assertNotIn("lode-server models:", output)
         self.assertNotIn("LES router", output)
         for line in output.splitlines():
-            if line.strip(): self.assertIn("moeshift", line)
+            if line.strip(): self.assertIn("lode-server", line)
 
     def test_generic_profile_rejects_expert_tuning(self):
         self.stop()
@@ -434,7 +434,7 @@ class RouterTest(RouterFixture):
     def test_version_without_config(self):
         result = subprocess.run([BINARY, "--version"], cwd=self.root, capture_output=True, timeout=5)
         self.assertEqual(result.returncode, 0)
-        self.assertTrue(result.stdout.startswith(b"MoEShift "))
+        self.assertTrue(result.stdout.startswith(b"Lode "))
         self.assertEqual(result.stderr, b"")
 
 

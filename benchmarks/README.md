@@ -9,14 +9,14 @@ For the [Qwen4 measurements](../README.md#results), see the
 
 ## Run the benchmark
 
-Requires Python 3 (standard library only), an installed or built MoEShift, and a
+Requires Python 3 (standard library only), an installed or built Lode, and a
 working Qwen4 configuration. Open Terminal in the repository root.
 Both payloads use `qwen4-35b-a3b-rco-gsq-iq3-xxs`. Update their `model`
 fields if you use a different alias for the same model. Compare runs with
 the same quantization and reply length. Set `args.ctx-size` to at least
 `8192` to fit the long prompt and 512 output tokens.
 
-Stop any running MoEShift instance and disconnect other inference clients, then:
+Stop any running Lode instance and disconnect other inference clients, then:
 
 ```sh
 python3 benchmarks/run.py
@@ -25,10 +25,10 @@ python3 benchmarks/run.py
 For a source build or a specific configuration:
 
 ```sh
-python3 benchmarks/run.py --binary ./build/bin/moeshift --config /path/to/config.json
+python3 benchmarks/run.py --binary ./build/bin/lode-server --config /path/to/config.json
 ```
 
-The runner uses normal MoEShift configuration discovery unless `--config` is
+The runner uses normal Lode configuration discovery unless `--config` is
 provided. It uses localhost port 8080, overriding the configured port; choose
 another with `--port 8081`. Runtime tuning remains in your JSON configuration.
 The runner refuses an occupied port and only stops processes it started.
@@ -54,11 +54,11 @@ Use an existing [Qwen4 configuration](../configs/README.md#repeated-coding-reque
 and start the source build from the repository root.
 
 ```sh
-./build/bin/moeshift --config "$HOME/.config/moeshift/config.json"
+./build/bin/lode-server --config "$HOME/.config/lode/config.json"
 ```
 
 In another terminal run the following command. The client sends five local
-MoEShift source files to localhost and changes only the final operand of a
+Lode source files to localhost and changes only the final operand of a
 C++ expression. It checks the first answer line for 41, 43 and 45, ignoring
 Markdown emphasis. It never starts a server or downloads models.
 
@@ -102,7 +102,7 @@ enough for the expanded prompt and reply, for example 98,304 tokens. Set
 `env.LLAMA_MOE_QUIET` to `0` in the model configuration for batch diagnostics.
 
 ```sh
-python3 benchmarks/qwen4-memory.py --binary ./build/bin/moeshift \
+python3 benchmarks/qwen4-memory.py --binary ./build/bin/lode-server \
   --model qwen4-35b-a3b-rco-gsq-iq3-xxs --prompt long --prompt-copies 13
 ```
 
@@ -121,11 +121,11 @@ Keep this stress test separate from the fixed short and long requests.
 request that fills a 131,072-token window. It starts the given binary with an
 existing configuration, repeats the user text of [long.json](long.json) 21
 times (127,051 prompt tokens with the Qwen4 template) and generates 512
-tokens with prompt caching off. Stop any other MoEShift instance and keep the
+tokens with prompt caching off. Stop any other Lode instance and keep the
 machine quiet. The run takes about 17 minutes on a 16 GB M1.
 
 ```sh
-python3 benchmarks/qwen4-128k.py --binary ./build/bin/moeshift \
+python3 benchmarks/qwen4-128k.py --binary ./build/bin/lode-server \
   --config /path/to/config.json \
   --output benchmarks/results/qwen4-128k-<machine>-<commit>.json
 ```
@@ -164,7 +164,7 @@ unless every later turn reused a cached prefix and generated the requested
 number of tokens.
 
 ```sh
-python3 benchmarks/qwen4-128k.py --binary ./build/bin/moeshift \
+python3 benchmarks/qwen4-128k.py --binary ./build/bin/lode-server \
   --config /path/to/config.json --copies 1 --max-tokens 256 --follow-ups 5 \
   --output benchmarks/results/qwen4-turns-<machine>-<commit>.json
 ```
@@ -176,13 +176,13 @@ ones pass, the tokens and the time: fix a bug from a failing test (`fix-bug`),
 find one in a 354-line file (`find-bug`), add a command-line flag (`add-flag`),
 rename a function across files (`rename`) and write a module from a
 specification (`new-module`). Any agent that reads its prompt from stdin works.
-It finds the server in `MOESHIFT_URL` and the model in `MOESHIFT_MODEL`.
+It finds the server in `LODE_URL` and the model in `LODE_MODEL`.
 
 ```sh
 python3 benchmarks/agent-tasks.py --config /path/to/config.json \
-  --name moeshift-agent --work /tmp/agent-run \
+  --name lode --work /tmp/agent-run \
   --output benchmarks/results/agent-tasks-<machine>-<agent>.json \
-  -- "$PWD/build/bin/moeshift-agent" --config /path/to/config.json --yes
+  -- "$PWD/build/bin/lode" --config /path/to/config.json --yes
 ```
 
 The runner starts one server for all tasks and copies the files of each task to
@@ -237,11 +237,11 @@ No hardware, power state, swap, process list, configuration, file paths, raw
 responses or generated text are collected in the report. Note hardware,
 software versions, model source, configuration changes and external conditions
 separately. Swap is system-wide; if you record it, distinguish before/after
-readings from memory attributable to MoEShift.
+readings from memory attributable to Lode.
 
 Prompt caching is disabled, but expert caches and macOS file caches remain active.
 These are warm-run measurements under your stated conditions, not cold-storage
-benchmarks. Other applications can stay open; avoid other requests to MoEShift
+benchmarks. Other applications can stay open; avoid other requests to Lode
 while measuring so queue time does not distort the results.
 
 ## Runner checks

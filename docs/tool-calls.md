@@ -1,6 +1,6 @@
 # Qwen4 tool calls
 
-`moeshift-agent` sends OpenAI-compatible chat requests with `tools`, streams
+`lode` sends OpenAI-compatible chat requests with `tools`, streams
 the reply and runs the tool calls it gets back. This page describes how the
 server turns those requests into a Qwen4 prompt and parses the model's output.
 
@@ -85,6 +85,6 @@ These tests need no model:
 | `test-chat-peg-parser`, `test-peg-parser` | PEG parser primitives used for streamed output |
 | `test-json-schema-to-grammar`, `test-grammar-*`, `test-llama-grammar` | Grammars generated for tool parameters |
 | `test-reasoning-budget` | The thinking budget the agent sets |
-| `tests/test-moeshift-agent.py` | The agent against a scripted server |
+| `tests/test-lode-agent.py` | The agent against a scripted server |
 
 Run them as described in [build.md](build.md#checks).

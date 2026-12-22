@@ -1444,7 +1444,7 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
             if (!decode || model.arch != LLM_ARCH_QWEN4EXP) moe_slots->set_adaptive_phase(decode);
         }
         if (!quiet && !decode && std::getenv("LLAMA_LES_DECODE_BANK"))
-            fprintf(stderr, "moeshift: adaptive-batch: tokens=%u cap=%u\n", ubatch.n_tokens, cparams.n_ubatch);
+            fprintf(stderr, "lode-server: adaptive-batch: tokens=%u cap=%u\n", ubatch.n_tokens, cparams.n_ubatch);
     }
     if (llm_arch_supports_les(model.arch) &&
         moe_slots && ubatch.n_tokens <= uint32_t(moe_slots->window_max_rows())) {
@@ -1455,7 +1455,7 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
             gf_res_prev->reset();
             sched.reset(ggml_backend_sched_new(backend_ptrs.data(), backend_buft.data(),
                 backend_ptrs.size(), graph_max_nodes(cparams.n_ubatch), cparams.pipeline_parallel, cparams.op_offload));
-            if (!quiet) fprintf(stderr, "moeshift: phase-scratch: released %zu bytes before decode\n", reserved);
+            if (!quiet) fprintf(stderr, "lode-server: phase-scratch: released %zu bytes before decode\n", reserved);
         }
     }
     if (model.arch == LLM_ARCH_QWEN4EXP && moe_slots &&
@@ -2677,7 +2677,7 @@ ggml_status llama_context::graph_compute(
         auto * backend = ggml_backend_sched_get_tensor_backend(sched.get(), node);
         auto * device = backend ? ggml_backend_get_device(backend) : nullptr;
         if (!device || std::strcmp(ggml_backend_reg_name(ggml_backend_dev_backend_reg(device)), "MTL") != 0) {
-            LLAMA_LOG_ERROR("moeshift: resident/missing expert operations require Metal; CPU fallback is unsupported\n");
+            LLAMA_LOG_ERROR("lode-server: resident/missing expert operations require Metal; CPU fallback is unsupported\n");
             return GGML_STATUS_FAILED;
         }
     }

@@ -1,6 +1,6 @@
-# MoEShift architecture
+# Lode architecture
 
-MoEShift is a local MoE inference runtime for Apple Silicon Macs. Its architecture
+Lode is a local MoE inference runtime for Apple Silicon Macs. Its architecture
 separates the memory needed to execute selected experts from the storage needed to hold the complete model.
 
 The public application is a localhost HTTP server. One model worker owns the
@@ -21,12 +21,13 @@ See [verified workflows](supported-architectures.md) and
 
 ## 1. Foundations and design boundaries
 
-MoEShift builds on llama.cpp through llama.cpp-omni. Its upstream foundation is
+Lode is a fork of [MoEShift](https://github.com/davide-troiani/moeshift), which builds on llama.cpp through
+llama.cpp-omni. Its upstream foundation is
 **LES — Lookahead Expert Scheduling**: predict likely expert demand early,
 load expert weights ahead of use, and overlap storage access with computation.
 Repacking experts into contiguous storage makes those reads practical.
 
-MoEShift adds adaptive prefill and
+MoEShift added adaptive prefill and
 decode memory budgets, Metal resident/missing execution, a demand-LRFU protected
 cache, growing context buffers, a key-only indexer cache, and explicit server and
 worker lifetimes.

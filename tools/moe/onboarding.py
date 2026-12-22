@@ -1,4 +1,4 @@
-"""Interactive first-run setup for the installed MoEShift server."""
+"""Interactive first-run setup for the installed Lode server."""
 from __future__ import annotations
 
 import argparse
@@ -48,7 +48,7 @@ class Preset:
         return self.shard_names[index] if self.shard_names else Path(self.files[index][0]).name
 
 
-TEMPLATE = Path(__file__).resolve().parents[2] / "moeshift.json"
+TEMPLATE = Path(__file__).resolve().parents[2] / "lode.json"
 QWEN4 = "Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS"
 PRESETS = (
     Preset("qwen4-35b-a3b-rco-gsq-iq3-xxs", "IQ3_XXS",
@@ -242,7 +242,7 @@ def direct_download(url, target, size, check=None):
                         last = now
             print()
     if partial.stat().st_size != size:
-        raise ValueError("Download interrupted. Run moeshift again to resume.")
+        raise ValueError("Download interrupted. Run lode-server again to resume.")
     if check is not None:
         try:
             check(partial)
@@ -306,7 +306,7 @@ def download(preset, folder):
     parts = {i: target.with_suffix(".gguf.part") for i, target, _, _ in pending}
     hf = shutil.which("hf")
     # Install outside the Homebrew environment, clean up on both success and failure.
-    with tempfile.TemporaryDirectory(prefix="moeshift-hf-") as tmp:
+    with tempfile.TemporaryDirectory(prefix="lode-hf-") as tmp:
         if not hf and any(not part.exists() for part in parts.values()):
             if choose("Download method", ["Use accelerated hf (temporary install)", "Direct HTTPS"]) == 0:
                 try:
@@ -336,7 +336,7 @@ def download(preset, folder):
             print(f"Downloading {target.name}", flush=True)
             if hf and not parts[i].exists():
                 stage = folder / ".hf" / target.name
-                marker = stage / ".moeshift-download"
+                marker = stage / ".lode-download"
                 if not stage.exists():
                     stage.mkdir(parents=True)
                     marker.touch()
@@ -389,11 +389,11 @@ def prepare(preset, model, folder):
     if not dest.exists():
         # Ctrl-C cleans up immediately. A killed process leaves only its marked staging folder.
         for old in folder.glob(".extract-*"):
-            if old.is_dir() and not old.is_symlink() and (old / ".moeshift-extraction").is_file():
+            if old.is_dir() and not old.is_symlink() and (old / ".lode-extraction").is_file():
                 shutil.rmtree(old)
         check_space(folder, preset.expert_bytes)
         with tempfile.TemporaryDirectory(prefix=".extract-", dir=folder) as tmp:
-            (Path(tmp) / ".moeshift-extraction").touch()
+            (Path(tmp) / ".lode-extraction").touch()
             staging = Path(tmp) / "experts"
             experts.extract(argparse.Namespace(model=model, out_dir=staging, force=False, layers=None), verbose=False,
                             on_layer=lambda done, total: print(f"\rPreparing expert layers  {done}/{total}",
@@ -473,14 +473,14 @@ def select_source(preset, folder, online):
 
 
 def wizard(config_path, repair):
-    heading("◆  MoEShift   /   First-run setup")
+    heading("◆  Lode   /   First-run setup")
     original = None
     if repair:
         if choose(f"Reconfigure {config_path}? The original will be backed up.", ["Keep it and exit", "Reconfigure"]) == 0:
             raise SystemExit(1)
         original = config_path.read_bytes()
     elif config_path.exists():
-        raise ValueError("A configuration already exists. Run moeshift again.")
+        raise ValueError("A configuration already exists. Run lode-server again.")
     default_config = json.loads(TEMPLATE.read_text())
     while True:
         heading("01 / 03    Choose your model")
@@ -499,11 +499,11 @@ def wizard(config_path, repair):
             heading("✓  Configuration created")
             print(f"Configuration file: {config_path}")
             print("Manual setup guide: https://github.com/50lo/moeshift/blob/main/configs/README.md")
-            print("In the JSON file, set args.model to your GGUF path and args.moe-experts for SSD streaming. Save the file, then run moeshift.")
+            print("In the JSON file, set args.model to your GGUF path and args.moe-experts for SSD streaming. Save the file, then run lode-server.")
             return False
         preset = PRESETS[selection]
         config = default_config
-        folder = Path.home() / ".moeshift/models" / preset.alias
+        folder = Path.home() / ".lode/models" / preset.alias
         folder.mkdir(parents=True, exist_ok=True)
         model = select_source(preset, folder, online)
         if model is not None:
@@ -523,13 +523,13 @@ def main():
     config = Path(path).absolute()
     config.parent.mkdir(parents=True, exist_ok=True)
     # One library per HOME even if two launches use different XDG_CONFIG_HOME values.
-    library = Path.home() / ".moeshift"
+    library = Path.home() / ".lode"
     library.mkdir(exist_ok=True)
     with (library / ".setup.lock").open("a") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
-            raise ValueError("Another MoEShift setup is already running.")
+            raise ValueError("Another Lode setup is already running.")
         start = wizard(config, action == "repair")
     if start:
         os.execv(binary, [binary, "--config", str(config), *overrides])
@@ -539,6 +539,6 @@ if __name__ == "__main__":
     try:
         main()
     except (KeyboardInterrupt, EOFError):
-        sys.exit("\nSetup cancelled. Run moeshift to continue.")
+        sys.exit("\nSetup cancelled. Run lode-server to continue.")
     except (OSError, HTTPException, ValueError, KeyError, subprocess.SubprocessError) as exc:
-        sys.exit(f"moeshift: {exc}")
+        sys.exit(f"lode-server: {exc}")

@@ -1,7 +1,7 @@
 ## gguf
 
 Python package for reading and writing [GGUF](https://github.com/ggml-org/ggml/blob/master/docs/gguf.md)
-files, vendored from llama.cpp. MoEShift uses it to prepare and verify Qwen4
+files, vendored from llama.cpp. Lode uses it to prepare and verify Qwen4
 expert files (`tools/moe/experts.py`) and to build synthetic GGUF fixtures in
 the Python tests.
 

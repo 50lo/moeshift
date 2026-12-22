@@ -1,5 +1,5 @@
 //  Tests OpenAI-compatible message conversion and the Qwen chat template: generation prompts,
-//  reasoning, tool-call grammar and parsing used by moeshift-agent.
+//  reasoning, tool-call grammar and parsing used by lode.
 //
 #include "../src/llama-grammar.h"
 #include "../src/unicode.h"

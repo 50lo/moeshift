@@ -78,8 +78,8 @@ def benchmark(args):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--binary', default='./build/bin/moeshift')
-    parser.add_argument('--config', help='Optional MoEShift JSON configuration')
+    parser.add_argument('--binary', default='./build/bin/lode-server')
+    parser.add_argument('--config', help='Optional Lode JSON configuration')
     parser.add_argument('--port', type=int, default=8080)
     parser.add_argument('--model', default='qwen4-35b-a3b-rco-gsq-iq3-xxs')
     parser.add_argument('--prompt', choices=('short', 'long'), default='long')

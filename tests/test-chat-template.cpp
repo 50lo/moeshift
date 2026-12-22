@@ -1,4 +1,4 @@
-// Qwen4 chat template checks used by moeshift-agent: tool schemas and tool-call round trips.
+// Qwen4 chat template checks used by lode: tool schemas and tool-call round trips.
 
 #include <cassert>
 #include <fstream>

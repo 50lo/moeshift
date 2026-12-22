@@ -1,6 +1,6 @@
 # Maintained model and verified workflows
 
-MoEShift focuses on Qwen4-35B-A3B GSQ-RCO IQ3_XXS on Macs with Apple Silicon.
+Lode focuses on Qwen4-35B-A3B GSQ-RCO IQ3_XXS on Macs with Apple Silicon.
 The setup wizard prepares its experts for SSD streaming, and the local HTTP
 server provides chat and text completions. The GGUF architecture identifier
 is `qwen4exp`. The maintained scope here is specific to this model and
