@@ -165,8 +165,9 @@ Model file paths resolve relative to the configuration file.
 
 Command-line settings apply to every configured model. The JSON configuration is the
 single source of runtime tuning: shell variables starting with `LLAMA_`, `GGML_`,
-`LES_` and `MB_` are not inherited by inference workers. The server runs on
-localhost and handles one inference request at a time.
+`LES_` and `MB_` are not inherited by inference workers. The server listens on
+localhost unless [`host` says otherwise](#serve-other-machines) and handles one
+inference request at a time.
 
 The bundled Qwen4 profile sets `"timeout": 2400` at the JSON root to allow
 up to 40 minutes of HTTP read/write inactivity. `--timeout` overrides this value. This is not a total
@@ -183,7 +184,7 @@ The policy scores actual router demand with a 32-step half-life.
 
 | Setting | Default and purpose |
 |---|---|
-| `host`, `port` | `127.0.0.1`, `8080`; localhost only |
+| `host`, `port` | `127.0.0.1`, `8080`. `host` is a localhost address, or `0.0.0.0` (IPv4) or `::` to [listen on all interfaces](#serve-other-machines) |
 | `timeout` | `2400` seconds in the bundled Qwen4 config, `600` when omitted; HTTP read/write timeout for the public server, proxy and worker. Integer in `1..2147483`. Increase it for slow prompt processing or long non-streaming responses. |
 | `args.model`, `args.moe-experts` | First GGUF shard (required); matching expert directory/manifest for SSD profiles |
 | `args.mmproj` | Optional path to the matching GGUF vision projector for image input in chat |
@@ -215,6 +216,28 @@ The installed template is `share/lode/lode.json`. Guided setup fills in the mode
 Existing configurations are not updated automatically; set `"no-mmap": false` in an existing Qwen4 configuration to enable selective weight mapping.
 
 An invalid user configuration can be reconfigured interactively. Lode reports the reason and saves the original next to the replacement. For unattended startup, supply an existing configuration or pass `--config FILE`.
+
+## Serve other machines
+
+By default only programs on the same Mac reach the server. To run the engine on
+one Mac and the [agent](../docs/agent.md#a-server-on-another-machine) on
+another, set `host` at the root of the configuration to `0.0.0.0`, or to `::`
+for IPv6, and restart `lode-server`. `--host 0.0.0.0` does the same for one
+launch. Other addresses are rejected.
+
+```json
+{
+  "host": "0.0.0.0",
+  "port": 8080
+}
+```
+
+The server has no authentication and no encryption: every machine that can
+reach the port can run inference and read replies. Use this only on a network
+you trust, and allow incoming connections for `lode-server` if the macOS
+firewall asks. For HTTPS put a reverse proxy in front of the server and leave
+`host` on localhost. The worker process always stays on localhost. With
+`0.0.0.0` or `::` an agent on the same Mac still works without `--server`.
 
 ## Selective weight mapping
 

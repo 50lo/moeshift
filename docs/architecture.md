@@ -3,7 +3,8 @@
 Lode is a local MoE inference runtime for Apple Silicon Macs. Its architecture
 separates the memory needed to execute selected experts from the storage needed to hold the complete model.
 
-The public application is a localhost HTTP server. One model worker owns the
+The public application is an HTTP server that listens on localhost by default
+and on all interfaces [when configured](../configs/README.md#serve-other-machines). One model worker owns the
 inference resources, and one inference request runs at a time. The JSON
 configuration contains the model configuration.
 
@@ -38,7 +39,7 @@ they do not replace selected experts or remove required computation. Expert
 preparation preserves the original quantized weight bytes.
 
 The supported application boundary is macOS on Apple Silicon with Metal and
-localhost HTTP access. Inference parallelism is fixed to one.
+HTTP access from localhost, or from a trusted network when `host` allows it. Inference parallelism is fixed to one.
 [Qwen4 MTP verification](les/qwen4-verification.md) requires an explicit request
 in the model configuration.
 

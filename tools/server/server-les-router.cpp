@@ -179,6 +179,10 @@ void apply_overrides(json & config, int argc, char ** argv) {
             config[key.substr(2)] = json::parse(argv[i + 1]);
             continue;
         }
+        if (key == "--host") {
+            config["host"] = argv[i + 1];
+            continue;
+        }
         const std::map<std::string, std::string> env_options{
             {"--moe-protected-slots", "LLAMA_MOE_PROTECTED_SLOTS"},
             {"--moe-decode-window", "LLAMA_MOE_DECODE_WINDOW"}};
@@ -210,8 +214,10 @@ void validate_config(const json & config, const std::filesystem::path & base, st
     require(access(binary.c_str(), X_OK) == 0, "Worker binary is not executable: " + binary);
     require(config.at("host").is_string(), "host must be a string");
     params.hostname = scalar(config.at("host"));
-    require(params.hostname == "127.0.0.1" || params.hostname == "::1" || params.hostname == "localhost",
-            "Lode only accepts localhost addresses");
+    // The worker always stays on localhost. Only this server can listen on the network.
+    require(params.hostname == "127.0.0.1" || params.hostname == "::1" || params.hostname == "localhost" ||
+            params.hostname == "0.0.0.0" || params.hostname == "::",
+            "host must be a localhost address, or 0.0.0.0 or :: to listen on all interfaces");
     require(config.at("port").is_number_integer(), "port must be an integer");
     require(config.at("port") > 0 && config.at("port") <= 65535, "port must be in 1..65535");
     params.port = config.at("port").get<int>();
@@ -372,6 +378,9 @@ int run_les_router(const char * config_path, const volatile std::sig_atomic_t & 
         require(http.start(), "HTTP startup failed");
         http.is_ready.store(true);
         std::cerr << "lode-server: version " << LODE_VERSION << '\n';
+        if (params.hostname == "0.0.0.0" || params.hostname == "::") {
+            std::cerr << "lode-server: listening on all network interfaces without authentication\n";
+        }
         if (isatty(STDERR_FILENO)) {
             const char * term = std::getenv("TERM");
             const bool color = !std::getenv("NO_COLOR") && (!term || std::strcmp(term, "dumb") != 0);

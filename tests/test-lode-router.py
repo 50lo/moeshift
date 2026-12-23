@@ -170,11 +170,42 @@ class RouterTest(RouterFixture):
             self.assertNotIn(key, worker["env"])
         self.assertEqual(worker["env"]["LLAMA_MOE_DECODE_WINDOW"], "2")
 
-    def test_reject_parallel_and_external_host(self):
-        for args in (("--parallel", "2"), ("--host", "0.0.0.0")):
+    def test_reject_parallel_and_other_hosts(self):
+        for args in (("--parallel", "2"), ("--host", "192.0.2.1"), ("--host", "example.com")):
             result = subprocess.run([BINARY, "--config", str(self.path), *args],
                                     capture_output=True, timeout=5)
             self.assertNotEqual(result.returncode, 0)
+
+    def test_listens_on_all_interfaces_when_asked(self):
+        port = free_port()
+        log = open(self.root / "all.log", "w+")
+        self.addCleanup(log.close)
+        proc = subprocess.Popen([BINARY, "--config", str(self.path), "--host", "0.0.0.0", "--port", str(port)],
+                                stdout=log, stderr=log)
+        self.addCleanup(proc.wait, 15)
+        self.addCleanup(proc.terminate)
+        # The address other machines use, when this one has a network.
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+            try:
+                probe.connect(("192.0.2.1", 9))
+                addresses = {"127.0.0.1", probe.getsockname()[0]}
+            except OSError:
+                addresses = {"127.0.0.1"}
+        deadline = time.monotonic() + 10
+        for address in addresses:
+            while True:
+                try:
+                    conn = http.client.HTTPConnection(address, port, timeout=5)
+                    conn.request("GET", "/health")
+                    self.assertEqual(conn.getresponse().status, 200)
+                    conn.close()
+                    break
+                except OSError:
+                    self.assertLess(time.monotonic(), deadline, address)
+                    self.assertIsNone(proc.poll())
+                    time.sleep(0.05)
+        log.seek(0)
+        self.assertIn("all network interfaces", log.read())
 
     def test_worker_rejects_speculative_options(self):
         for option in ("--model-draft", "--parallel"):

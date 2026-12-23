@@ -4,8 +4,9 @@ Lode is a personal inference system for one model on one kind of machine:
 Qwen4-35B-A3B GSQ-RCO IQ3_XXS on an Apple Silicon Mac, with the model's
 experts streamed from the SSD. It has two programs:
 
-- `lode-server`, a localhost HTTP server with an OpenAI-compatible API that
-  handles one inference request at a time.
+- `lode-server`, an HTTP server with an OpenAI-compatible API that handles one
+  inference request at a time. It listens on localhost unless
+  [configured otherwise](configs/README.md#serve-other-machines).
 - `lode`, a command-line coding agent built for this server and
   this model. [Usage and limits](docs/agent.md)
 

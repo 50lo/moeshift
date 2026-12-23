@@ -9,7 +9,7 @@ Share benchmark results only within the fork.
 
 Lode is one personal system, not a generic way to run local LLMs:
 
-- `lode-server`, a localhost HTTP server that serves Qwen4-35B-A3B GSQ-RCO
+- `lode-server`, an HTTP server that serves Qwen4-35B-A3B GSQ-RCO
   IQ3_XXS on macOS with Apple Silicon and streams its experts from the SSD.
 - `lode`, a coding agent written for that server and that model.
 
@@ -29,8 +29,9 @@ Qwen4, removing it is welcome.
 - Keep documentation and tests focused on Qwen4 and the agent. Keep
   docs/supported-architectures.md accurate about the maintained model and
   tested behavior.
-- The application starts a localhost HTTP server; inference parallelism is
-  always one.
+- The application starts an HTTP server that listens on localhost by default.
+  Setting `host` to `0.0.0.0` or `::` in the JSON configuration lets other
+  machines on a trusted network use it. Inference parallelism is always one.
 - Runtime tuning belongs in the JSON configuration. Document supported options
   and their practical effects; avoid adding another tuning mechanism.
 - Prefer small changes, removal of redundancy and reuse of existing components.
