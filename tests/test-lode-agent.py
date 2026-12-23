@@ -182,8 +182,13 @@ class AgentTest(unittest.TestCase):
 
     def test_bash_needs_permission(self):
         self.run_agent(call('bash', command='touch made'), say('ok'))
-        self.assertIn('--yes', self.tool_result())
+        self.assertIn('--yolo or --yes', self.tool_result())
         self.assertFalse((self.work / 'made').exists())
+
+    def test_yolo_runs_bash_without_prompting(self):
+        result = self.run_agent(call('bash', command='touch made'), say('ok'), args=['--yolo'])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue((self.work / 'made').exists())
 
     def test_bash(self):
         started = time.monotonic()

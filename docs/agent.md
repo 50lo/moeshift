@@ -56,9 +56,9 @@ stderr. `--no-thinking` skips the thinking before each reply.
 
 The model has `read`, `search`, `edit`, `write` and `bash`. `edit` and `write`
 only change files in the working directory. `bash` asks before each command and
-can do anything your account can. `--yes` turns the question off, so use it
-only in a sandbox or on files you can restore. Without a terminal to ask on,
-commands are refused unless `--yes` is set.
+can do anything your account can. Use `--yolo` in a sandbox to run commands
+without confirmation. `--yes` is an alias. Without a terminal, Bash commands
+require one of these flags. The sandbox itself is provided by the caller.
 
 Use `read` with a one-based `offset` and a line-count `limit` to read a
 section of a text file. Both are optional. The defaults are line 1 and 200
@@ -123,7 +123,7 @@ takes any agent command, which allows a comparison with other agents:
 ```sh
 python3 benchmarks/agent-tasks.py --config /path/to/config.json \
   --name lode --work /tmp/agent-run --output /tmp/agent-run.json \
-  -- "$PWD/build/bin/lode" --config /path/to/config.json --yes
+  -- "$PWD/build/bin/lode" --config /path/to/config.json --yolo
 ```
 
 Each task is a directory in `benchmarks/agent-tasks` with the prompt, the

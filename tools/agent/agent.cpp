@@ -510,7 +510,7 @@ struct session {
         }
         if (name == "bash" && !approve()) {
             return interactive ? "error: the user did not allow this command"
-                               : "error: bash needs --yes when there is no terminal to ask on";
+                               : "error: bash needs --yolo or --yes when there is no terminal to ask on";
         }
         const auto result = agent_run_tool(name, args, is_interrupted);
         show_lines("  ", result);
@@ -618,7 +618,7 @@ int usage(int code) {
         "  --server URL    Use a running server on another machine: a host name, host:port,\n"
         "                  or an http:// or https:// URL. The agent does not start this server.\n"
         "  --no-thinking   Answer without thinking first\n"
-        "  --yes           Run shell commands without asking\n";
+        "  --yolo, --yes   Run shell commands without asking\n";
     return code;
 }
 } // namespace
@@ -631,7 +631,7 @@ int main(int argc, char ** argv) {
         const std::string arg = argv[i];
         if (arg == "--help" || arg == "-h") {
             return usage(0);
-        } else if (arg == "--yes") {
+        } else if (arg == "--yolo" || arg == "--yes") {
             opts.yes = true;
         } else if (arg == "--no-thinking") {
             opts.thinking = false;
