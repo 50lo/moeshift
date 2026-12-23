@@ -658,10 +658,231 @@ runs gave 13.66 to 14.95 tok/s:
 | Uncached reads for decode misses | 14.08 tok/s | 14.87 tok/s |
 | MTP verification | 7.79 tok/s | 14.58 tok/s |
 
+The fused hyper-connection kernel and eight-row expert kernels were measured
+again in place and are now part of the
+[expert kernel settings for the base M1](#expert-kernel-settings-for-the-base-m1).
+
 Uncached reads lose the file-cache copies that serve most steady-state
 misses. Requantizing the output matrix or the projections would cut the
 bytes read per token, but it changes the model and its quality was not
 evaluated, so no weights were changed.
+
+### Decode time per weight class on the base M1
+
+Measured in place, the dense projections of a decode step already run at the
+memory limit of this chip, about 61 GB/s. The routed experts do not: they take
+11.6 ms per token for 0.38 GB, 33 GB/s. Another 13 ms per token reads no
+weights. This is measurement
+[P5](reports/Qwen4%20coding%20performance%20next%20experiments.md#p5-effective-gbs-per-weight-class-timed-in-place)
+for the base M1 at `b7d9365`. The M1 Pro was not measured.
+
+**Method.** A temporary build encodes the kernels of one weight class twice in
+the unchanged decode pass. The second copy writes to scratch memory and reads
+the weights of the same class half the layers away, so no cache still holds
+them. The replies stay the same, and the class time is the mean difference in
+GPU busy time per token against unmodified requests in the same server. Each
+request is the 39-token code prompt with its 333-token reply at temperature
+zero, mode 2, 60 protected slots. Unmodified requests gave 55.6 to 56.1 ms of
+GPU busy time per token and 13.8 to 14.7 ms of GPU idle time between command
+buffers, at 14.0 to 14.2 tok/s. The standard error of a class time is 0.02 to
+0.05 ms. Three encodings cost twice the time of two (6.61 against 6.72 ms per
+copy for the expert gate and up products), and all classes together cost
+42.7 ms against 43.8 ms for the sum of the rows.
+
+A decode step reads 2.29 GB of weights in 685 products. "Above the floor" is
+the time beyond reading the bytes at 61 GB/s.
+
+| Weight class | Products | Read per token | GPU time | Rate | Above the floor |
+|---|---:|---:|---:|---:|---:|
+| Output matrix, Q6_K | 1 | 417 MB | 6.86 ms | 60.8 GB/s | 0.0 ms |
+| Recurrent input, Q5_K, IQ4_XS, Q4_K | 30 | 461 MB | 7.90 ms | 58.3 GB/s | 0.3 ms |
+| Recurrent output, Q5_K, Q6_K, IQ4_XS, Q4_K | 30 | 172 MB | 3.01 ms | 57.2 GB/s | 0.2 ms |
+| Attention output, Q5_K, Q4_K, Q6_K | 10 | 56 MB | 0.90 ms | 61.9 GB/s | 0.0 ms |
+| Attention query, IQ4_XS, Q5_K, Q4_K | 10 | 98 MB | 1.56 ms | 62.7 GB/s | 0.0 ms |
+| Attention keys and values, indexer, BF16 | 40 | 68 MB | 1.08 ms | 63.1 GB/s | 0.0 ms |
+| Hyper-connection down and inject, Q8_0 | 80 | 181 MB | 3.02 ms | 59.9 GB/s | 0.1 ms |
+| Hyper-connection up, Q8_0 | 80 | 178 MB | 2.96 ms | 60.2 GB/s | 0.0 ms |
+| Router, F32 | 40 | 84 MB | 1.44 ms | 58.4 GB/s | 0.1 ms |
+| Shared expert, Q8_0 | 120 | 134 MB | 2.76 ms | 48.4 GB/s | 0.6 ms |
+| **Routed experts, gate and up** | 80 | 242 MB | **6.72 ms** | **36.0 GB/s** | **2.8 ms** |
+| **Routed experts, down** | 40 | 136 MB | **4.89 ms** | **27.9 GB/s** | **2.7 ms** |
+| PLE and output hyper-connection, BF16 | 4 | 50 MB | 0.6 to 0.9 ms | | 0.0 ms |
+| Small BF16 and F32 products | 120 | 14 MB | 0.1 ms | | 0.0 ms |
+| **All weight products** | 685 | 2.29 GB | 42.7 to 43.8 ms | | 6.2 ms |
+
+A routed expert product is one projection for the eight experts of a layer.
+By format:
+
+| Expert products | Layers | Read per token | GPU time | Rate | Weights per second |
+|---|---:|---:|---:|---:|---:|
+| Gate and up, IQ3_S | 18 | 130 MB | 3.02 ms | 43.0 GB/s | 100 billion |
+| Gate and up, IQ2_S | 9 | 48 MB | 1.63 ms | 29.6 GB/s | 93 billion |
+| Gate and up, IQ2_XXS and IQ2_XS | 9 | 41 MB | 1.33 ms | 30.8 GB/s | 114 billion |
+| Gate and up, IQ3_XXS and IQ1_M | 4 | 23 MB | 0.54 ms | 42.8 GB/s | 125 billion |
+| Down, IQ3_S | 30 | 108 MB | 2.82 ms | 38.3 GB/s | 89 billion |
+| Down, IQ3_XXS, IQ2_S, IQ2_XS, IQ2_XXS | 10 | 28 MB | 1.55 ms | 18.2 GB/s | 54 billion |
+
+What the table says:
+
+- Formats with 5.5 bits per weight or more run at the memory limit, 56 to 88
+  billion weights per second. The 4-bit formats reach 97 to 108 billion at 55
+  to 59 GB/s. The 2-bit and 3-bit expert formats stay at 89 to 125 billion
+  weights per second, which is only 30 to 43 GB/s. There the arithmetic sets
+  the time, and a product takes nearly the same time in every format.
+- The last row is the exception. Those ten layers ran the general kernel on a
+  512-column input, which keeps only 16 of the 32 lanes of a SIMD group busy.
+  [The next section](#expert-kernel-settings-for-the-base-m1) fixes that.
+- With the lane split, the missing phase of the experts costs 1.8 ms per
+  token and the resident phase 9.4 ms. That matches the share of experts that
+  are pending, so the thread groups that return early for the other experts
+  cost nothing measurable.
+- Timing a class alone misleads in both directions. A micro-benchmark gave
+  30 to 58 GB/s for projections that run at 57 to 63 GB/s in place. Repeating
+  the same small tensor in place gave up to 141 GB/s, because the second read
+  comes from cache.
+
+**What reads no weights.** 55.8 ms of GPU busy time minus 42.7 to 43.8 ms of
+weight products leaves 12 to 13 ms per token. A decode pass has about 1,420
+other graph nodes, 2,220 dispatches, 1,380 memory barriers and 121 compute
+passes in 42 command buffers. Of the remainder:
+
+- 2.8 ms is in 797 small kernels that could be repeated behind a memory
+  barrier without changing the reply: normalization, activations, the gated
+  sums, attention scoring and state reads. That is 3.5 µs each. The attention
+  of the ten attention layers is 0.44 ms of it at this short context.
+- About 1.2 ms is the 121 compute passes. Splitting every pass in two added
+  0.84 ms for 81 more boundaries, about 10 µs each.
+- About 9 ms was not split. It holds the recurrent state update of 30 layers,
+  which reads and writes 126 MB of state per token and cannot be repeated,
+  about 600 other small kernels, most of them elementwise and in place, and
+  the fixed cost of the dispatches and barriers. One more serialized dispatch
+  of a small kernel cost 1 to 4 µs, and 90 more concurrent ones cost nothing
+  measurable.
+
+### Expert kernel settings for the base M1
+
+The routed experts are the one weight class that the measurement above found
+below the memory limit, so
+[E7](reports/Qwen4%20coding%20performance%20next%20experiments.md#e7-iq3-kernel-arithmetic-and-launch-settings-if-p5-finds-slow-kernels)
+applies to them. Three changes to how their kernels are launched, and one
+kernel that the M1 Pro already used, take 1.6 to 1.7 ms of GPU time off a
+token on this machine. Decode rises by 2.1% on the 6,071-token conversation
+and by 1.8% on the code prompt, and every reply stays the same. "Before" is
+`b7d9365`.
+
+**The changes.** None of them changes the arithmetic of a row.
+
+1. Split lanes in the remaining 512-column down projections. Ten layers hold
+   their experts in IQ3_XXS, IQ2_S, IQ2_XS or IQ2_XXS and ran the general
+   kernel, which leaves 16 of the 32 lanes of a SIMD group without work on a
+   512-column input. Their kernels now give the other 16 lanes the next rows,
+   as the IQ3_S kernel already did. This applies on every device, except that
+   the M1 Pro and M4 Pro keep their present kernel for IQ3_XXS and IQ2_S.
+2. Eight rows per SIMD group instead of four in the expert projections of
+   all five formats, on the base M1.
+3. The IQ3_S grid table in threadgroup memory instead of constant memory, on
+   the base M1.
+4. The fused hyper-connection projection and mixing kernel of the M1 Pro and
+   M4 Pro, on the base M1 as well.
+
+**Measured alone.** 40 products of eight experts each, in milliseconds. Every
+variant returns the same bits as the general kernel.
+
+| Projection | Before | Lane split, four rows | Now |
+|---|---:|---:|---:|
+| Gate and up, IQ3_S | 3.91 | | 3.34 to 3.42 |
+| Gate and up, IQ2_S | 3.93 | | 3.67 to 3.69 |
+| Gate and up, IQ3_XXS | 3.37 | | 3.27 to 3.31 |
+| Gate and up, IQ2_XS | 3.55 | | 3.32 |
+| Gate and up, IQ2_XXS | 3.18 | | 3.07 to 3.08 |
+| Down, IQ3_S | 4.25 | | 3.80 to 3.85 |
+| Down, IQ2_S | 7.58 | 4.32 | 4.05 to 4.08 |
+| Down, IQ3_XXS | 6.89 | 3.92 | 3.74 to 3.76 |
+| Down, IQ2_XS | 7.44 | 4.19 | 3.74 to 3.76 |
+| Down, IQ2_XXS | 6.61 | 3.78 | 3.47 to 3.54 |
+
+**In place.** GPU busy time per token on the code prompt, with the probe
+build of the previous section. Each value is the mean of three requests. The
+first two rows are from one series and the others from a later one, in which
+the lane split measured 55.21 and 55.23 ms.
+
+| Expert and hyper-connection kernels | GPU busy per token |
+|---|---:|
+| Before | 55.83 to 55.96 ms |
+| Lane split | 55.15 to 55.26 ms |
+| and eight rows per SIMD group | 54.91 ms |
+| and the IQ3_S grid in threadgroup memory | 54.43 and 54.57 ms |
+| and the fused hyper-connection kernel | 54.24 and 54.25 ms |
+| Lane split with the M1 Pro's kernels: eight rows, IQ3_S grid in constant memory, fused hyper-connection kernel | 54.69 and 54.75 ms |
+
+The lane split took the down projections of the experts from 4.79 to 3.96 ms
+per token. From these differences the routed experts now take about 10.2 ms
+per token instead of 11.6 ms (estimate).
+
+**End to end.** Three interleaved rounds per build in each series. A round is
+the 6,071-token conversation with five follow-ups of 256 tokens, with decode
+taken over its six replies, and the code prompt with its 333-token reply.
+Mode 2, 60 protected slots, temperature zero. Medians, with the range of the
+three rounds:
+
+| Series | Build | Conversation decode | Code prompt decode |
+|---|---|---:|---:|
+| 1 | Before | 14.57 tok/s (14.54 to 14.62) | 13.77 tok/s (13.63 to 13.82) |
+| 1 | Lane split | 14.66 tok/s (14.61 to 14.69) | 13.90 tok/s (13.76 to 13.90) |
+| 2 | Before | 14.56 tok/s (14.53 to 14.57) | 13.76 tok/s (13.66 to 13.80) |
+| 2 | Lane split | 14.68 tok/s (14.68 to 14.71) | 13.89 tok/s (13.87 to 13.91) |
+| 2 | Lane split with the M1 Pro's kernels | 14.74 tok/s (14.74 to 14.78) | 13.96 tok/s (13.94 to 13.97) |
+| 3 | Before | 14.55 tok/s (14.52 to 14.57) | 13.75 tok/s (13.58 to 13.79) |
+| 3 | All four changes | **14.86 tok/s** (14.83 to 14.88) | **14.00 tok/s** (13.91 to 14.04) |
+
+All 21 conversation runs return the same six replies and all 21 code runs the
+same reply. Peak physical footprint was 4.35 to 4.39 GB in every run and swap
+stayed at zero. The fused hyper-connection kernel also works during prefill:
+the 6,071-token prompt was read in 31.16 to 31.20 s with all four changes
+and in 31.17 to 31.19 s with the M1 Pro's kernels, against 31.63 to 31.70 s
+before and 31.61 to 31.67 s with the lane split alone.
+
+No part reaches the 1% of E7 alone. The lane split gave 0.6% and 0.8% on the
+conversation and 0.9% on the code prompt. Together the parts give 2.1% and
+1.8%, each is visible in place, and all are exact, so they are kept as one
+change.
+
+**Tried and not kept.**
+
+- Grid tables in constant memory for IQ3_XXS, IQ2_XS and IQ2_XXS, which keep
+  them in threadgroup memory: 9 to 21% slower alone.
+- The grid in threadgroup memory for IQ2_S, whose table is 8 KB against 2 KB
+  for IQ3_S: 4.33 against 3.93 ms at four rows and 3.73 against 3.65 ms at
+  eight, for gate and up.
+- Sixteen rows per SIMD group: 3.43 against 3.39 ms for IQ3_S gate and up,
+  3.77 against 3.81 ms for IQ3_S down, and 1 to 5% slower than eight for the
+  other formats.
+- One, two and four SIMD groups per thread group for IQ3_S and IQ2_S: 3.92,
+  3.90 and 3.89 ms for IQ3_S gate and up, no difference.
+- The four-row Q4_K kernel of the M1 Pro added 0.25 ms of GPU time per token
+  in place.
+- Two rewrites of the IQ3_S inner loop (the sign through the sign bit of the
+  activation, one 32-bit load per grid entry) were 7% slower alone and did
+  not return the same bits. The shader library is compiled with Metal's
+  default options, which allow fast math, so a rewrite of the arithmetic
+  need not be exact.
+
+**Checks.** `test-metal-moe-phases` compares the decode kernels of all five
+formats with the general kernel bit for bit in both shapes, and the fused
+hyper-connection kernel with the separate projection and mixing. On this
+machine it runs the new variants, and it fails when the base M1 selection is
+given the wrong kernel. All 23 native tests pass.
+
+Not tested: the M1 Pro and M4 Pro, where the only change is the lane split
+for the IQ2_XS and IQ2_XXS down projections of two layers; contexts near
+128K; the coding-agent tasks; the Python checks. Two of these settings are
+open for the M1 Pro: the IQ3_S grid in threadgroup memory, and the lane split
+for its IQ3_XXS and IQ2_S down projections.
+
+This closes E7 for the base M1. Of the 54.2 ms of GPU time per token that
+remain, about 32 ms are dense projections, nearly all at the memory limit,
+about 10 ms are routed experts, which the arithmetic bounds, and 12 to 13 ms
+read no weights.
 
 ## M1 Pro follow-up measurements and next experiments
 
