@@ -63,7 +63,7 @@ class AgentTest(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.directory)
         self.work = self.directory / 'work'
         self.work.mkdir()
-        self.replies, self.requests = [], []
+        self.replies, self.requests, self.paths = [], [], []
         test = self
 
         class Handler(http.server.BaseHTTPRequestHandler):
@@ -79,8 +79,11 @@ class AgentTest(unittest.TestCase):
             def do_GET(self):
                 self.send_response(200)
                 self.end_headers()
+                if self.path == '/v1/models':
+                    self.wfile.write(b'{"object": "list", "data": [{"id": "listed"}]}')
 
             def do_POST(self):
+                test.paths.append(self.path)
                 test.requests.append(json.loads(self.rfile.read(int(self.headers['Content-Length']))))
                 reply = test.replies.pop(0)
                 if isinstance(reply, int):
@@ -117,10 +120,10 @@ class AgentTest(unittest.TestCase):
                                     'models': {'m': {'args': {'alias': 'm', 'ctx-size': 131072}}}}))
         return str(path)
 
-    def run_agent(self, *replies, args=(), agent=AGENT):
+    def run_agent(self, *replies, args=(), agent=AGENT, config=True, env=None):
         self.replies[:] = replies
-        return subprocess.run([str(agent), '--config', self.config, *args], cwd=self.work, input='do it',
-                              capture_output=True, text=True, timeout=30)
+        return subprocess.run([str(agent), *(['--config', self.config] if config else []), *args], cwd=self.work,
+                              input='do it', capture_output=True, text=True, timeout=30, env=env)
 
     def tool_result(self, request=1):
         return self.requests[request]['messages'][-1]['content']
@@ -240,6 +243,54 @@ class AgentTest(unittest.TestCase):
         self.assertEqual((result.returncode, result.stdout), (0, 'started\n'), result.stderr)
         with self.assertRaises(ProcessLookupError):
             os.kill(int((self.work / 'server.pid').read_text()), 0)
+
+    def test_server_on_another_machine(self):
+        port = self.server.server_port
+        # The configuration names a port where nothing listens: only --server leads to the server.
+        self.config = self.write_config(1)
+        for server in (f'http://127.0.0.1:{port}', f'http://127.0.0.1:{port}/v1/', f'127.0.0.1:{port}', f'localhost:{port}'):
+            self.requests.clear()
+            result = self.run_agent(say('ok'), args=['--server', server])
+            self.assertEqual((result.returncode, result.stdout), (0, 'ok\n'), result.stderr)
+            self.assertEqual((self.paths[-1], self.requests[0]['model']), ('/v1/chat/completions', 'm'))
+        # A name without a port gets the configured one.
+        self.config = self.write_config(port)
+        result = self.run_agent(say('ok'), args=['--server', '127.0.0.1'])
+        self.assertEqual((result.returncode, result.stdout), (0, 'ok\n'), result.stderr)
+
+    def test_server_without_a_local_configuration(self):
+        env = dict(os.environ, HOME=str(self.directory), XDG_CONFIG_HOME=str(self.directory / 'none'))
+        server = f'http://127.0.0.1:{self.server.server_port}'
+        result = self.run_agent(say('ok'), args=['--server', server], config=False, env=env)
+        self.assertEqual((result.returncode, result.stdout), (0, 'ok\n'), result.stderr)
+        self.assertEqual(self.requests[0]['model'], 'listed')
+        self.requests.clear()
+        self.run_agent(say('ok'), args=['--server', server, '--model', 'named'], config=False, env=env)
+        self.assertEqual(self.requests[0]['model'], 'named')
+        # Without --server the missing configuration is still an error.
+        result = self.run_agent(config=False, env=env)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('Cannot open', result.stderr)
+
+    def test_does_not_start_a_server_elsewhere(self):
+        bin_dir = self.directory / 'bin'
+        bin_dir.mkdir()
+        agent = shutil.copy(AGENT, bin_dir)
+        (bin_dir / 'lode-server').write_text(FAKE_SERVER.format(python=sys.executable))
+        (bin_dir / 'lode-server').chmod(0o755)
+        port = self.server.server_port
+        self.server.shutdown()
+        self.server.server_close()
+        result = self.run_agent(agent=agent, args=['--server', f'http://127.0.0.1:{port}'])
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('No Lode server answers', result.stderr)
+        self.assertFalse((self.work / 'server.pid').exists())
+
+    def test_server_address_must_be_http(self):
+        for server in ('ftp://127.0.0.1', 'http://', 'a b'):
+            result = self.run_agent(args=['--server', server])
+            self.assertEqual(result.returncode, 1, server)
+            self.assertIn('--server needs', result.stderr)
 
     def test_terminal(self):
         pid, terminal = pty.fork()

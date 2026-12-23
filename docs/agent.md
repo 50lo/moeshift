@@ -15,6 +15,32 @@ file) and uses the first model in it unless `--model` names one. It connects to
 the server on the configured port. If none is running, it starts the `lode-server`
 next to it and stops that server when it exits.
 
+## A server on another machine
+
+`--server` points the agent at a `lode-server` that already runs elsewhere, so
+the engine can have a Mac to itself. The agent still works on the files of the
+machine it runs on. It never starts or stops this server.
+
+```sh
+lode --server mini.local
+```
+
+| Value | Connects to |
+|---|---|
+| `mini.local` or `192.168.1.20` | `http://` on the port of the local configuration, or 8080 without one |
+| `mini.local:8080` | `http://` on that port |
+| `http://mini.local:8080` | That URL. Without a port it is 80 |
+| `https://lode.example` | That URL through TLS, port 443 unless given. A trailing `/v1` is accepted |
+
+The server has to [listen on the network](../configs/README.md#serve-other-machines).
+`lode-server` itself speaks plain HTTP, so an `https://` address needs a
+reverse proxy in front of it, with a certificate that macOS trusts.
+
+The machine with the agent needs no configuration. Without one the agent uses
+the first model the server lists, or the one `--model` names, a 196,608-token
+limit for the conversation and a timeout of 2,400 seconds. With one it takes the
+model, `ctx-size` and `timeout` from it, so keep those equal to the server's.
+
 | Input | Effect |
 |---|---|
 | A line of text | Work on it until the model stops calling tools. End a line with `\` to continue on the next one. |

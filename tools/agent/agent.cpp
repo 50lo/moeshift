@@ -5,7 +5,7 @@
 
 #include "agent-tools.h"
 
-#include <cpp-httplib/httplib.h>
+#include <curl/curl.h>
 #include <editline/readline.h>
 
 #include <atomic>
@@ -16,6 +16,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <iostream>
 #include <iterator>
 #include <sstream>
@@ -74,27 +75,138 @@ struct options {
     std::string config;
     std::string model;
     std::string prompt;
+    std::string server; // Empty: the server of the configuration, on this machine.
     bool yes = false;
     bool thinking = true;
 };
 
-struct engine {
-    std::string host;
-    int port = 0;
-    int timeout = 600;
+struct http_result {
+    long status = 0;    // 0: no reply
+    std::string error;  // Why there was none.
+};
 
-    httplib::Client client() const {
-        httplib::Client result(host, port);
-        result.set_connection_timeout(2);
-        result.set_read_timeout(timeout);
+// One request with libcurl, which is part of macOS and handles https. on_data gets the body as it
+// arrives. idle_s is the longest pause without data, as the server's own timeout counts it.
+http_result http_request(const std::string & url, const std::string * body, int connect_s, int idle_s,
+                         const std::function<void(const char *, size_t)> & on_data, bool interruptible) {
+    http_result result;
+    CURL * easy = curl_easy_init();
+    CURLM * multi = curl_multi_init();
+    if (!easy || !multi) {
+        result.error = "cannot set up the connection";
         return result;
     }
+    curl_slist * headers = nullptr;
+    char message[CURL_ERROR_SIZE] = "";
+    curl_easy_setopt(easy, CURLOPT_URL, url.c_str());
+    curl_easy_setopt(easy, CURLOPT_PROTOCOLS_STR, "http,https");
+    curl_easy_setopt(easy, CURLOPT_NOSIGNAL, 1L);
+    curl_easy_setopt(easy, CURLOPT_CONNECTTIMEOUT, long(connect_s));
+    curl_easy_setopt(easy, CURLOPT_LOW_SPEED_LIMIT, 1L);
+    curl_easy_setopt(easy, CURLOPT_LOW_SPEED_TIME, long(idle_s));
+    curl_easy_setopt(easy, CURLOPT_ERRORBUFFER, message);
+    curl_easy_setopt(easy, CURLOPT_WRITEDATA, &on_data);
+    curl_easy_setopt(easy, CURLOPT_WRITEFUNCTION,
+            +[](char * data, size_t size, size_t count, void * target) -> size_t {
+                (*static_cast<const std::function<void(const char *, size_t)> *>(target))(data, size * count);
+                return size * count;
+            });
+    if (body) {
+        // No "Expect: 100-continue": a large conversation would wait a second for it.
+        headers = curl_slist_append(headers, "Content-Type: application/json");
+        headers = curl_slist_append(headers, "Accept: text/event-stream");
+        headers = curl_slist_append(headers, "Expect:");
+        curl_easy_setopt(easy, CURLOPT_HTTPHEADER, headers);
+        curl_easy_setopt(easy, CURLOPT_POSTFIELDS, body->data());
+        curl_easy_setopt(easy, CURLOPT_POSTFIELDSIZE_LARGE, curl_off_t(body->size()));
+    }
+    curl_multi_add_handle(multi, easy);
+    // No data arrives while the server works on a long prompt, so Ctrl-C is checked between waits.
+    int running = 1;
+    bool stopped = false;
+    while (running && !stopped) {
+        if (curl_multi_perform(multi, &running) != CURLM_OK || (running && curl_multi_poll(multi, nullptr, 0, 50, nullptr) != CURLM_OK)) {
+            break;
+        }
+        stopped = interruptible && is_interrupted();
+    }
+    int left = 0;
+    const CURLMsg * done = stopped ? nullptr : curl_multi_info_read(multi, &left);
+    if (stopped) {
+        result.error = "stopped";
+    } else if (!done || done->msg != CURLMSG_DONE) {
+        result.error = "the connection failed";
+    } else if (done->data.result != CURLE_OK) {
+        result.error = *message ? message : curl_easy_strerror(done->data.result);
+    }
+    if (result.error.empty()) {
+        curl_easy_getinfo(easy, CURLINFO_RESPONSE_CODE, &result.status);
+    }
+    curl_multi_remove_handle(multi, easy);
+    curl_multi_cleanup(multi);
+    curl_easy_cleanup(easy);
+    curl_slist_free_all(headers);
+    return result;
+}
+
+// "mini", "mini:8080", "http://mini:8080" and "https://lode.example/v1" all name a server. A name
+// without a scheme is http, and without a port it gets the configured one.
+std::string server_url(const std::string & text, int default_port) {
+    const bool bare = text.find("://") == std::string::npos;
+    CURLU * url = curl_url();
+    char * part = nullptr;
+    std::string result;
+    const auto get = [&](CURLUPart what, unsigned flags = 0) {
+        std::string value;
+        if (curl_url_get(url, what, &part, flags) == CURLUE_OK) {
+            value = part;
+            curl_free(part);
+        }
+        return value;
+    };
+    if (url && curl_url_set(url, CURLUPART_URL, ((bare ? "http://" : "") + text).c_str(), 0) == CURLUE_OK) {
+        const auto scheme = get(CURLUPART_SCHEME);
+        if (scheme == "http" || scheme == "https") {
+            if (bare && get(CURLUPART_PORT).empty()) {
+                curl_url_set(url, CURLUPART_PORT, std::to_string(default_port).c_str(), 0);
+            }
+            curl_url_set(url, CURLUPART_QUERY, nullptr, 0);
+            curl_url_set(url, CURLUPART_FRAGMENT, nullptr, 0);
+            result = get(CURLUPART_URL);
+        }
+    }
+    curl_url_cleanup(url);
+    if (result.empty()) {
+        throw std::runtime_error("--server needs a host name, host:port or an http:// or https:// URL, not " + text);
+    }
+    // The API paths are added to the base, with or without the /v1 that clients usually put there.
+    while (result.back() == '/') {
+        result.pop_back();
+    }
+    if (result.size() > 3 && result.compare(result.size() - 3, 3, "/v1") == 0) {
+        result.erase(result.size() - 3);
+    }
+    return result;
+}
+
+struct engine {
+    std::string url; // Without a trailing slash or /v1.
+    int timeout = 600;
 
     bool healthy() const {
-        auto request = client();
-        request.set_read_timeout(2);
-        const auto response = request.Get("/health");
-        return response && response->status == 200;
+        return http_request(url + "/health", nullptr, 2, 2, [](const char *, size_t) {}, false).status == 200;
+    }
+
+    // The first model the server offers, for an agent without a configuration of its own.
+    std::string first_model() const {
+        std::string text;
+        http_request(url + "/v1/models", nullptr, 2, 10, [&](const char * data, size_t size) { text.append(data, size); }, false);
+        const auto list = json::parse(text, nullptr, false);
+        if (list.is_object() && list.contains("data") && list.at("data").is_array() && !list.at("data").empty() &&
+                list.at("data").at(0).contains("id") && list.at("data").at(0).at("id").is_string()) {
+            return list.at("data").at(0).at("id").get<std::string>();
+        }
+        throw std::runtime_error("The server at " + url + " did not list a model. Use --model.");
     }
 
     void start(const std::string & config) const {
@@ -277,47 +389,29 @@ reply complete(const engine & server, const json & body) {
         }
     };
 
-    httplib::Request request;
-    request.method = "POST";
-    request.path = "/v1/chat/completions";
-    request.headers = {{"Content-Type", "application/json"}, {"Accept", "text/event-stream"}};
     // Tool output can contain any bytes.
-    request.body = body.dump(-1, ' ', false, json::error_handler_t::replace);
-    request.content_receiver = [&](const char * data, size_t size, size_t, size_t) {
-        if (raw.size() < 4096) {
-            raw.append(data, size);
-        }
-        pending.append(data, size);
-        size_t start = 0, end;
-        while ((end = pending.find('\n', start)) != std::string::npos) {
-            on_event(pending.substr(start, end - start));
-            start = end + 1;
-        }
-        pending.erase(0, start);
-        return !is_interrupted();
-    };
-    auto client = server.client();
-    std::atomic<bool> done{false};
-    // No data arrives while the server works on a long prompt, so Ctrl-C has to close the connection.
-    std::thread watcher([&] {
-        while (!done && !is_interrupted()) {
-            std::this_thread::sleep_for(50ms);
-        }
-        if (!done) {
-            client.stop();
-        }
-    });
-    const auto response = client.send(request);
-    done = true;
-    watcher.join();
+    const auto text = body.dump(-1, ' ', false, json::error_handler_t::replace);
+    const auto response = http_request(server.url + "/v1/chat/completions", &text, 5, server.timeout,
+            [&](const char * data, size_t size) {
+                if (raw.size() < 4096) {
+                    raw.append(data, size);
+                }
+                pending.append(data, size);
+                size_t start = 0, end;
+                while ((end = pending.find('\n', start)) != std::string::npos) {
+                    on_event(pending.substr(start, end - start));
+                    start = end + 1;
+                }
+                pending.erase(0, start);
+            }, true);
     output.finish();
     status("");
-    if (!response) {
-        result.error = "no reply from the server: " + httplib::to_string(response.error());
-    } else if (response->status != 200) {
+    if (response.status == 0) {
+        result.error = "no reply from the server: " + response.error;
+    } else if (response.status != 200) {
         const auto error = json::parse(raw, nullptr, false);
-        result.error = "HTTP " + std::to_string(response->status) +
-                (error.contains("error") ? ": " + error.at("error").value("message", "") : "");
+        result.error = "HTTP " + std::to_string(response.status) +
+                (error.is_object() && error.contains("error") ? ": " + error.at("error").value("message", "") : "");
     } else if (result.error.empty() && result.finish.empty()) {
         result.error = "the reply ended early";
     }
@@ -519,6 +613,8 @@ int usage(int code) {
         "prompts from the terminal: /new starts a new conversation, /quit or Ctrl-D leaves,\n"
         "Ctrl-C stops a reply. With a prompt, or one on stdin, it runs once and exits.\n\n"
         "  --config FILE   Lode configuration (default: the one lode-server uses)\n"
+        "  --server URL    Use a running server on another machine: a host name, host:port,\n"
+        "                  or an http:// or https:// URL. The agent does not start this server.\n"
         "  --model ID      Model ID in that configuration (default: the first)\n"
         "  --no-thinking   Answer without thinking first\n"
         "  --yes           Run shell commands without asking\n";
@@ -529,6 +625,7 @@ int usage(int code) {
 int main(int argc, char ** argv) {
     options opts;
     opts.config = default_config();
+    bool explicit_config = false;
     for (int i = 1; i < argc; ++i) {
         const std::string arg = argv[i];
         if (arg == "--help" || arg == "-h") {
@@ -537,8 +634,9 @@ int main(int argc, char ** argv) {
             opts.yes = true;
         } else if (arg == "--no-thinking") {
             opts.thinking = false;
-        } else if ((arg == "--config" || arg == "--model") && i + 1 < argc) {
-            (arg == "--config" ? opts.config : opts.model) = argv[++i];
+        } else if ((arg == "--config" || arg == "--model" || arg == "--server") && i + 1 < argc) {
+            explicit_config |= arg == "--config";
+            (arg == "--config" ? opts.config : arg == "--model" ? opts.model : opts.server) = argv[++i];
         } else if (arg.rfind("--", 0) == 0) {
             return usage(2);
         } else {
@@ -561,35 +659,50 @@ int main(int argc, char ** argv) {
     sigaction(SIGHUP, &action, nullptr);
     signal(SIGPIPE, SIG_IGN);
 
+    curl_global_init(CURL_GLOBAL_DEFAULT);
     try {
+        // A machine that only runs the agent needs no configuration of its own.
+        json config = json::object();
         std::ifstream input(opts.config);
-        if (!input) {
+        if (input) {
+            config = json::parse(input);
+        } else if (opts.server.empty() || explicit_config) {
             throw std::runtime_error("Cannot open " + opts.config + ". Run lode-server once to create it, or use --config.");
         }
-        const auto config = json::parse(input);
-        const auto & models = config.at("models");
-        if (opts.model.empty()) {
-            opts.model = models.begin().key();
-        }
-        if (!models.contains(opts.model)) {
-            throw std::runtime_error("No model " + opts.model + " in " + opts.config);
-        }
-        const int window = models.at(opts.model).at("args").value("ctx-size", max_context_tokens);
-
+        const auto models = config.value("models", json::object());
         engine server;
-        server.host = config.at("host").get<std::string>();
-        server.port = config.at("port").get<int>();
-        server.timeout = config.value("timeout", server.timeout);
+        // 2,400 s is the timeout of the bundled server configuration.
+        server.timeout = config.value("timeout", config.empty() ? 2400 : server.timeout);
+        if (opts.server.empty()) {
+            const auto host = config.at("host").get<std::string>();
+            // A server that listens on all interfaces is reached on this machine.
+            const bool any = host == "0.0.0.0" || host == "::";
+            server.url = "http://" + (any ? "127.0.0.1" : host.find(':') != std::string::npos ? "[" + host + "]" : host) +
+                    ":" + std::to_string(config.at("port").get<int>());
+        } else {
+            server.url = server_url(opts.server, config.value("port", 8080));
+        }
         if (!server.healthy()) {
+            if (!opts.server.empty()) {
+                throw std::runtime_error("No Lode server answers at " + server.url + ". Start lode-server there first.");
+            }
             status("starting the server");
             server.start(opts.config);
             status("");
         }
+        if (opts.model.empty()) {
+            opts.model = models.empty() ? server.first_model() : models.begin().key();
+        }
+        if (!models.empty() && !models.contains(opts.model)) {
+            throw std::runtime_error("No model " + opts.model + " in " + opts.config);
+        }
+        const int window = models.contains(opts.model) ? models.at(opts.model).at("args").value("ctx-size", max_context_tokens)
+                                                       : max_context_tokens;
         session chat(server, opts, interactive, std::min(window, max_context_tokens));
         if (!interactive) {
             return chat.run(opts.prompt) ? 0 : 1;
         }
-        note(opts.model + " in " + fs::current_path().string());
+        note(opts.model + " in " + fs::current_path().string() + (opts.server.empty() ? "" : " on " + server.url));
         std::string prompt;
         while (read_prompt(prompt)) {
             interrupted = 0;
