@@ -252,7 +252,7 @@ class AgentTest(unittest.TestCase):
             self.requests.clear()
             result = self.run_agent(say('ok'), args=['--server', server])
             self.assertEqual((result.returncode, result.stdout), (0, 'ok\n'), result.stderr)
-            self.assertEqual((self.paths[-1], self.requests[0]['model']), ('/v1/chat/completions', 'm'))
+            self.assertEqual((self.paths[-1], self.requests[0]['model']), ('/v1/chat/completions', 'listed'))
         # A name without a port gets the configured one.
         self.config = self.write_config(port)
         result = self.run_agent(say('ok'), args=['--server', '127.0.0.1'])
@@ -264,13 +264,15 @@ class AgentTest(unittest.TestCase):
         result = self.run_agent(say('ok'), args=['--server', server], config=False, env=env)
         self.assertEqual((result.returncode, result.stdout), (0, 'ok\n'), result.stderr)
         self.assertEqual(self.requests[0]['model'], 'listed')
-        self.requests.clear()
-        self.run_agent(say('ok'), args=['--server', server, '--model', 'named'], config=False, env=env)
-        self.assertEqual(self.requests[0]['model'], 'named')
         # Without --server the missing configuration is still an error.
         result = self.run_agent(config=False, env=env)
         self.assertEqual(result.returncode, 1)
         self.assertIn('Cannot open', result.stderr)
+
+    def test_connects_directly_when_proxy_is_set(self):
+        env = dict(os.environ, http_proxy='http://127.0.0.1:1', NO_PROXY='', no_proxy='')
+        result = self.run_agent(say('ok'), env=env)
+        self.assertEqual((result.returncode, result.stdout), (0, 'ok\n'), result.stderr)
 
     def test_does_not_start_a_server_elsewhere(self):
         bin_dir = self.directory / 'bin'

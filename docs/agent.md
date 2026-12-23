@@ -11,7 +11,7 @@ cd /path/to/project
 ```
 
 It reads the same configuration as `lode-server` (`--config` selects another
-file) and uses the first model in it unless `--model` names one. It connects to
+file) and uses its single Qwen4 model profile. It connects to
 the server on the configured port. If none is running, it starts the `lode-server`
 next to it and stops that server when it exits.
 
@@ -22,24 +22,24 @@ the engine can have a Mac to itself. The agent still works on the files of the
 machine it runs on. It never starts or stops this server.
 
 ```sh
-lode --server mini.local
+lode --server my-home-computer.local
 ```
 
 | Value | Connects to |
 |---|---|
-| `mini.local` or `192.168.1.20` | `http://` on the port of the local configuration, or 8080 without one |
-| `mini.local:8080` | `http://` on that port |
-| `http://mini.local:8080` | That URL. Without a port it is 80 |
+| `my-home-computer.local` or `192.168.1.218` | `http://` on the port of the local configuration, or 8080 without one |
+| `my-home-computer.local:8080` | `http://` on that port |
+| `http://my-home-computer.local:8080` | That URL. Without a port it is 80 |
 | `https://lode.example` | That URL through TLS, port 443 unless given. A trailing `/v1` is accepted |
 
 The server has to [listen on the network](../configs/README.md#serve-other-machines).
 `lode-server` itself speaks plain HTTP, so an `https://` address needs a
 reverse proxy in front of it, with a certificate that macOS trusts.
 
-The machine with the agent needs no configuration. Without one the agent uses
-the first model the server lists, or the one `--model` names, a 196,608-token
-limit for the conversation and a timeout of 2,400 seconds. With one it takes the
-model, `ctx-size` and `timeout` from it, so keep those equal to the server's.
+The machine with the agent needs no configuration. The agent gets the single
+model ID from the running server and uses a 196,608-token conversation limit.
+It uses the local configuration's `timeout` if present. With no configuration,
+the timeout is 2,400 seconds. The agent connects directly to the server.
 
 | Input | Effect |
 |---|---|

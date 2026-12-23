@@ -101,6 +101,7 @@ http_result http_request(const std::string & url, const std::string * body, int 
     curl_easy_setopt(easy, CURLOPT_URL, url.c_str());
     curl_easy_setopt(easy, CURLOPT_PROTOCOLS_STR, "http,https");
     curl_easy_setopt(easy, CURLOPT_NOSIGNAL, 1L);
+    curl_easy_setopt(easy, CURLOPT_NOPROXY, "*");
     curl_easy_setopt(easy, CURLOPT_CONNECTTIMEOUT, long(connect_s));
     curl_easy_setopt(easy, CURLOPT_LOW_SPEED_LIMIT, 1L);
     curl_easy_setopt(easy, CURLOPT_LOW_SPEED_TIME, long(idle_s));
@@ -197,16 +198,17 @@ struct engine {
         return http_request(url + "/health", nullptr, 2, 2, [](const char *, size_t) {}, false).status == 200;
     }
 
-    // The first model the server offers, for an agent without a configuration of its own.
-    std::string first_model() const {
+    // Read the running server's model ID for the OpenAI-compatible request.
+    std::string model_id() const {
         std::string text;
-        http_request(url + "/v1/models", nullptr, 2, 10, [&](const char * data, size_t size) { text.append(data, size); }, false);
+        const auto response = http_request(url + "/v1/models", nullptr, 2, 10,
+                [&](const char * data, size_t size) { text.append(data, size); }, false);
         const auto list = json::parse(text, nullptr, false);
-        if (list.is_object() && list.contains("data") && list.at("data").is_array() && !list.at("data").empty() &&
+        if (response.status == 200 && list.is_object() && list.contains("data") && list.at("data").is_array() && list.at("data").size() == 1 &&
                 list.at("data").at(0).contains("id") && list.at("data").at(0).at("id").is_string()) {
             return list.at("data").at(0).at("id").get<std::string>();
         }
-        throw std::runtime_error("The server at " + url + " did not list a model. Use --model.");
+        throw std::runtime_error("The server at " + url + " must list exactly one model.");
     }
 
     void start(const std::string & config) const {
@@ -615,7 +617,6 @@ int usage(int code) {
         "  --config FILE   Lode configuration (default: the one lode-server uses)\n"
         "  --server URL    Use a running server on another machine: a host name, host:port,\n"
         "                  or an http:// or https:// URL. The agent does not start this server.\n"
-        "  --model ID      Model ID in that configuration (default: the first)\n"
         "  --no-thinking   Answer without thinking first\n"
         "  --yes           Run shell commands without asking\n";
     return code;
@@ -634,9 +635,9 @@ int main(int argc, char ** argv) {
             opts.yes = true;
         } else if (arg == "--no-thinking") {
             opts.thinking = false;
-        } else if ((arg == "--config" || arg == "--model" || arg == "--server") && i + 1 < argc) {
+        } else if ((arg == "--config" || arg == "--server") && i + 1 < argc) {
             explicit_config |= arg == "--config";
-            (arg == "--config" ? opts.config : arg == "--model" ? opts.model : opts.server) = argv[++i];
+            (arg == "--config" ? opts.config : opts.server) = argv[++i];
         } else if (arg.rfind("--", 0) == 0) {
             return usage(2);
         } else {
@@ -669,11 +670,18 @@ int main(int argc, char ** argv) {
         } else if (opts.server.empty() || explicit_config) {
             throw std::runtime_error("Cannot open " + opts.config + ". Run lode-server once to create it, or use --config.");
         }
-        const auto models = config.value("models", json::object());
+        int window = max_context_tokens;
         engine server;
         // 2,400 s is the timeout of the bundled server configuration.
         server.timeout = config.value("timeout", config.empty() ? 2400 : server.timeout);
         if (opts.server.empty()) {
+            const auto & models = config.at("models");
+            if (!models.is_object() || models.size() != 1) {
+                throw std::runtime_error("Expected exactly one model in " + opts.config);
+            }
+            const auto model = models.begin();
+            opts.model = model.key();
+            window = model.value().at("args").value("ctx-size", max_context_tokens);
             const auto host = config.at("host").get<std::string>();
             // A server that listens on all interfaces is reached on this machine.
             const bool any = host == "0.0.0.0" || host == "::";
@@ -690,14 +698,9 @@ int main(int argc, char ** argv) {
             server.start(opts.config);
             status("");
         }
-        if (opts.model.empty()) {
-            opts.model = models.empty() ? server.first_model() : models.begin().key();
+        if (!opts.server.empty()) {
+            opts.model = server.model_id();
         }
-        if (!models.empty() && !models.contains(opts.model)) {
-            throw std::runtime_error("No model " + opts.model + " in " + opts.config);
-        }
-        const int window = models.contains(opts.model) ? models.at(opts.model).at("args").value("ctx-size", max_context_tokens)
-                                                       : max_context_tokens;
         session chat(server, opts, interactive, std::min(window, max_context_tokens));
         if (!interactive) {
             return chat.run(opts.prompt) ? 0 : 1;
