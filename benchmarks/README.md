@@ -213,7 +213,7 @@ Requests fix `temperature: 0`, `seed: 42`, `stream: false`,
 `cache_prompt: false`, `max_tokens: 512` and
 `chat_template_kwargs.enable_thinking: false`. Do not edit the prompts or
 sampling settings for comparable reports. Each report includes the protocol
-identifier and SHA-256 of each payload. Note the repository revision with the
+identifier (`lode-v1`) and SHA-256 of each payload. Note the repository revision with the
 report so the runner version is also traceable.
 
 512 is a maximum: a reply can end earlier. Every run preserves actual input and

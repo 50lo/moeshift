@@ -98,7 +98,7 @@ def measure(port, payload):
 def run(args):
     if args.output.exists():
         raise ValueError('Output already exists; choose a new --output filename.')
-    report = {'schema_version': 1, 'protocol': 'moeshift-community-v1', 'benchmarks': []}
+    report = {'schema_version': 1, 'protocol': 'lode-v1', 'benchmarks': []}
     for name in ('short', 'long'):
         payload = (PAYLOADS / f'{name}.json').read_bytes()
         with server(args):
