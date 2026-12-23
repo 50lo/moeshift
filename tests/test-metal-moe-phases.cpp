@@ -454,7 +454,7 @@ int main() {
     test_qwen4_slots<3>(backend);
     test_qwen4_projection(backend, GGML_TYPE_Q8_0, 8192, 260);
     test_qwen4_projection(backend, GGML_TYPE_Q8_0, 256, 8192);
-    for (auto type : {GGML_TYPE_IQ3_S, GGML_TYPE_IQ3_XXS, GGML_TYPE_IQ2_S}) {
+    for (auto type : {GGML_TYPE_IQ3_S, GGML_TYPE_IQ3_XXS, GGML_TYPE_IQ2_S, GGML_TYPE_IQ2_XS, GGML_TYPE_IQ2_XXS}) {
         test_qwen4_experts(backend, type, 2048, 512);
         test_qwen4_experts(backend, type, 512, 2048);
     }

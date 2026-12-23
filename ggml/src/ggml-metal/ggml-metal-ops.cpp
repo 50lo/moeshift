@@ -103,7 +103,7 @@ struct ggml_metal_op {
             out->src[0]->type == GGML_TYPE_F32 && out->type == GGML_TYPE_F32 &&
             ggml_are_same_shape(mm, out->src[0]) && out->ne[1] == mm->ne[1] &&
             ggml_is_contiguous(out->src[0]) && ggml_is_contiguous(out) &&
-            (device == GGML_METAL_DEVICE_M4_PRO || device == GGML_METAL_DEVICE_M1_PRO);
+            (device == GGML_METAL_DEVICE_M4_PRO || device == GGML_METAL_DEVICE_M1_PRO || device == GGML_METAL_DEVICE_M1);
     }
 
     ggml_metal_device_t  dev;

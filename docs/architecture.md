@@ -212,10 +212,19 @@ negative infinity. The graph reads single-row recurrent state directly when
 no reset or copy is needed.
 
 The Qwen4 decode graph groups four output rows of compatible IQ4_XS and Q5_K
-attention projections. For 512-column IQ3_S expert projections it splits a
-SIMD group into two sets of 16 lanes and reduces each row separately.
-The final expert reduction combines resident and missing contributions in
-router order. Other shapes use the existing Metal operations.
+attention projections. For 512-column IQ3_S, IQ3_XXS, IQ2_S, IQ2_XS and
+IQ2_XXS expert projections it splits a SIMD group into two sets of 16 lanes
+and reduces each row separately. The expert kernels are chosen per device.
+The base M1 takes eight rows per SIMD group and reads the IQ3_S grid from
+threadgroup memory. The M1 Pro and M4 Pro take eight rows for IQ3_S, IQ3_XXS
+and IQ2_S with the IQ3_S grid in constant memory, and their IQ3_XXS and IQ2_S
+down projections do not split lanes; the base M1 settings are untested
+there. These three devices also fuse the hyper-connection up projection with
+the mixing step. The
+[measurements](qwen4-coding-performance.md#expert-kernel-settings-for-the-base-m1)
+are in the performance log. The final expert reduction combines resident and
+missing contributions in router order. Other shapes use the existing Metal
+operations.
 
 When a fresh single-sequence prefill starts with empty recurrent state and
 MTP off, the linear attention layers read one shared zero row and write their

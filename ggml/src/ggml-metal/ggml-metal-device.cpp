@@ -1188,17 +1188,39 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv_id(ggml_m
             }
     };
 
+    const bool decode = op->op_params[GGML_MOE_PHASE_PARAM] && op->src[2]->ne[1] == 1 &&
+            op->src[2]->op_params[GGML_MOE_PIPELINE_PARAM] == GGML_MOE_PIPELINE;
+    const bool wide = op->src[0]->ne[0] == 2048 && op->src[0]->ne[1] == 512;
+    const bool down = op->src[0]->ne[0] == 512 && op->src[0]->ne[1] == 2048;
+
+    // The 512-column down projection of a decode step: two sets of eight rows per SIMD group.
+    if (decode && down &&
+            (tsrc0 == GGML_TYPE_IQ3_XXS || tsrc0 == GGML_TYPE_IQ2_S || tsrc0 == GGML_TYPE_IQ2_XS || tsrc0 == GGML_TYPE_IQ2_XXS)) {
+        suffix = "_down8";
+        nr0 = 16;
+    }
+
     const auto device = ggml_metal_device_get_props(ggml_metal_library_get_device(lib))->device_id;
-    if ((tsrc0 == GGML_TYPE_IQ3_S || tsrc0 == GGML_TYPE_IQ2_S || tsrc0 == GGML_TYPE_IQ3_XXS) &&
-            op->op_params[GGML_MOE_PHASE_PARAM] && op->src[2]->ne[1] == 1 &&
-            op->src[2]->op_params[GGML_MOE_PIPELINE_PARAM] == GGML_MOE_PIPELINE &&
-            (device == GGML_METAL_DEVICE_M4_PRO || device == GGML_METAL_DEVICE_M1_PRO) &&
-            ((op->src[0]->ne[0] == 2048 && op->src[0]->ne[1] == 512) ||
-             (op->src[0]->ne[0] == 512 && op->src[0]->ne[1] == 2048))) {
-        const bool halves = tsrc0 == GGML_TYPE_IQ3_S && op->src[0]->ne[0] == 512;
+    if ((tsrc0 == GGML_TYPE_IQ3_S || tsrc0 == GGML_TYPE_IQ2_S || tsrc0 == GGML_TYPE_IQ3_XXS) && decode && (wide || down) &&
+            (device == GGML_METAL_DEVICE_M4_PRO || device == GGML_METAL_DEVICE_M1_PRO)) {
+        const bool halves = tsrc0 == GGML_TYPE_IQ3_S && down;
         nr0 = halves ? 16 : 8;
         if (tsrc0 == GGML_TYPE_IQ3_S && !halves) nsg = 1;
         suffix = halves ? "_down8" : "_wide";
+    }
+
+    // The base M1 also takes eight rows per SIMD group in the 2048-column projections. Its IQ3_S
+    // kernels read the grid from threadgroup memory, which is faster there than constant memory.
+    if (device == GGML_METAL_DEVICE_M1 && decode && (wide || down) &&
+            (tsrc0 == GGML_TYPE_IQ3_S || tsrc0 == GGML_TYPE_IQ3_XXS || tsrc0 == GGML_TYPE_IQ2_S ||
+             tsrc0 == GGML_TYPE_IQ2_XS || tsrc0 == GGML_TYPE_IQ2_XXS)) {
+        nr0 = down ? 16 : 8;
+        if (tsrc0 == GGML_TYPE_IQ3_S) {
+            suffix = down ? "_down8_tg" : "_wide_tg";
+            smem = 512*4;
+        } else {
+            suffix = down ? "_down8" : "_wide";
+        }
     }
 
     snprintf(base, 256, "kernel_mul_mv_id_%s_%s%s", ggml_type_name(tsrc0), ggml_type_name(tsrc1), suffix);
