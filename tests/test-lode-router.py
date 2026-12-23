@@ -118,7 +118,7 @@ class RouterFixture(unittest.TestCase):
                    LLAMA_MOE_PROTECTED_POLICY="ignored", LLAMA_ARG_THREADS="999",
                    LLAMA_LES_DECODE_BANK="511", LLAMA_KV_GROW="0",
                    LLAMA_GRAPH_REUSE_DISABLE="1", LLAMA_QWEN_SEPARATE_PREFILL_BANKS="1",
-                   GGML_METAL_FUSION_DISABLE="1", LES_BLOCK_DIAG="1", MB_DUMP_INP_EMBD="1")
+                   GGML_METAL_FUSION_DISABLE="1", LES_BLOCK_DIAG="1", MB_DUMP_INP_EMBD="1", LES_FAN_BOOST="1")
         self.proc = subprocess.Popen([BINARY, "--config", str(self.path)], env=env,
                                      stdout=self.log, stderr=self.log)
         self.addCleanup(self.stop)
@@ -166,9 +166,16 @@ class RouterTest(RouterFixture):
         worker = self.infer("a")
         for key in ("LLAMA_LES_DECODE_BANK", "LLAMA_KV_GROW", "LLAMA_GRAPH_REUSE_DISABLE",
                     "LLAMA_QWEN_SEPARATE_PREFILL_BANKS", "GGML_METAL_FUSION_DISABLE",
-                    "LES_BLOCK_DIAG", "MB_DUMP_INP_EMBD"):
+                    "LES_BLOCK_DIAG", "MB_DUMP_INP_EMBD", "LES_FAN_BOOST"):
             self.assertNotIn(key, worker["env"])
         self.assertEqual(worker["env"]["LLAMA_MOE_DECODE_WINDOW"], "2")
+
+    def test_fan_boost_requires_boolean(self):
+        self.config["fan_boost"] = "true"
+        self.path.write_text(json.dumps(self.config))
+        result = subprocess.run([BINARY, "--config", str(self.path)], capture_output=True, timeout=5)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(b"fan_boost must be a boolean", result.stderr)
 
     def test_reject_parallel_and_other_hosts(self):
         for args in (("--parallel", "2"), ("--host", "192.0.2.1"), ("--host", "example.com")):

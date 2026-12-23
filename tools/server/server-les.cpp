@@ -1,4 +1,5 @@
 #ifdef LLAMA_LES_METAL_KEEPALIVE
+#include "fan-boost.h"
 #include "gpu-keepalive.h"
 #endif
 
@@ -246,7 +247,15 @@ int main(int argc, char ** argv) {
     int result = 0;
 
     {
+#ifdef LLAMA_LES_METAL_KEEPALIVE
+        fan_boost cooling;
+#endif
         server_context ctx;
+#ifdef LLAMA_LES_METAL_KEEPALIVE
+        if (std::getenv("LES_FAN_BOOST")) {
+            ctx.on_inference_activity([&cooling](bool active) { cooling.update(active); });
+        }
+#endif
         server_routes routes(params, ctx);
         server_http_context http;
 

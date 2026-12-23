@@ -75,6 +75,11 @@ if (APPLE AND GGML_METAL)
     set_source_files_properties(gpu-keepalive.mm PROPERTIES LANGUAGE CXX COMPILE_OPTIONS "-x;objective-c++;-fobjc-arc")
     target_compile_definitions(lode-server PRIVATE LLAMA_LES_METAL_KEEPALIVE)
     target_link_libraries(lode-server PRIVATE "-framework Foundation" "-framework Metal")
+
+    add_executable(lode-fan-helper EXCLUDE_FROM_ALL fan-boost-helper.mm)
+    set_source_files_properties(fan-boost-helper.mm PROPERTIES LANGUAGE CXX COMPILE_OPTIONS "-x;objective-c++;-fobjc-arc")
+    target_compile_features(lode-fan-helper PRIVATE cxx_std_17)
+    target_link_libraries(lode-fan-helper PRIVATE "-framework Foundation" "-framework IOKit")
 endif()
 
 install(TARGETS lode-server RUNTIME DESTINATION bin COMPONENT lode)

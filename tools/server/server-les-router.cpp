@@ -63,6 +63,7 @@ server_http_res_ptr error(int status, const std::string & message) {
 
 #ifndef _WIN32
 struct les_worker {
+    bool fan_boost = false;
     pid_t pid = -1;
     int port = 0;
     std::string model;
@@ -139,6 +140,9 @@ struct les_worker {
             }
         }
         env["LLAMA_MOE_F_NOCACHE"] = "0";
+        if (fan_boost) {
+            env["LES_FAN_BOOST"] = "1"; // internal worker setting from the validated JSON
+        }
         std::vector<std::string> environment;
         for (const auto & item : env) {
             environment.push_back(item.first + "=" + item.second);
@@ -198,7 +202,8 @@ void apply_overrides(json & config, int argc, char ** argv) {
 
 void validate_config(const json & config, const std::filesystem::path & base, std::string & binary,
                      common_params & params, std::set<std::string> & aliases) {
-    check_keys(config, {"binary", "host", "port", "timeout", "models"});
+    check_keys(config, {"binary", "host", "port", "timeout", "models", "fan_boost"});
+    require(!config.contains("fan_boost") || config.at("fan_boost").is_boolean(), "fan_boost must be a boolean");
     if (config.contains("binary")) binary = resolve_path(base, config.at("binary"));
     else {
 #ifdef __APPLE__
@@ -314,6 +319,7 @@ int run_les_router(const char * config_path, const volatile std::sig_atomic_t & 
         std::condition_variable cv;
         bool busy = false;
         les_worker worker;
+        worker.fan_boost = config.value("fan_boost", false);
         server_http_context http;
         require(http.init(params), "HTTP initialization failed");
         http.get("/health", [](const server_http_req &) {
