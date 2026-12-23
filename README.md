@@ -47,13 +47,18 @@ answer. [Benchmark setup](configs/README.md#qwen4-gsq-rco-iq3_xxs)
 
 [splash]: https://huggingface.co/datasets/pratikgx/qwen4-35b-a3b-round2-m5-pro-mac-mini-bench/blob/main/results/fast_splash.json
 
+These pre-fork figures are historical records, not current limits: the
+current Lode runs the same model on 16 GB Macs, and with the 192K context
+window its peak footprint can reach about 10 GB (see
+[Configuration](#configuration) below).
+
 Coding-agent and 128K-context measurements on a 16 GB M1 Mac mini are in
 [the agent comparison](docs/agent.md#compared-with-pi) and
 [the Qwen4 coding performance log](docs/qwen4-coding-performance.md).
 
 ## Set up a new Mac
 
-You need an Apple Silicon Mac with at least **8 GB of RAM** and 70 GB of free
+You need an Apple Silicon Mac with at least **16 GB of RAM** and 70 GB of free
 SSD space. Build from source as described in [docs/build.md](docs/build.md):
 
 ```sh
