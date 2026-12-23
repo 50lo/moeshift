@@ -24,12 +24,15 @@
 #include <thread>
 #include <vector>
 
+#ifdef __APPLE__
 #include <fcntl.h>
 #include <mach-o/dyld.h>
 #include <spawn.h>
 #include <sys/wait.h>
-#include <unistd.h>
 extern char ** environ;
+#endif
+
+#include <unistd.h>
 
 namespace {
 namespace fs = std::filesystem;
@@ -45,16 +48,20 @@ const char * const instructions =
     "Check your work by running the code or its tests. When the task is done, say what you changed in one or two sentences.";
 
 volatile std::sig_atomic_t interrupted = 0;
+#ifdef __APPLE__
 volatile pid_t engine_pid = -1; // Only set for a server this process started.
+#endif
 
 bool is_interrupted() { return interrupted != 0; }
 
 void on_interrupt(int) { interrupted = 1; }
 
 [[noreturn]] void on_terminate(int signal) {
+#ifdef __APPLE__
     if (engine_pid > 0) {
         kill(engine_pid, SIGTERM);
     }
+#endif
     _exit(128 + signal);
 }
 
@@ -211,6 +218,7 @@ struct engine {
         throw std::runtime_error("The server at " + url + " must list exactly one model.");
     }
 
+#ifdef __APPLE__
     void start(const std::string & config) const {
         uint32_t size = 0;
         _NSGetExecutablePath(nullptr, &size);
@@ -273,6 +281,7 @@ struct engine {
         }
         engine_pid = -1;
     }
+#endif
 };
 
 struct reply {
@@ -668,7 +677,7 @@ int main(int argc, char ** argv) {
         if (input) {
             config = json::parse(input);
         } else if (opts.server.empty() || explicit_config) {
-            throw std::runtime_error("Cannot open " + opts.config + ". Run lode-server once to create it, or use --config.");
+            throw std::runtime_error("Cannot open " + opts.config + ". Use --config or connect to a running instance with --server.");
         }
         int window = max_context_tokens;
         engine server;
@@ -694,9 +703,13 @@ int main(int argc, char ** argv) {
             if (!opts.server.empty()) {
                 throw std::runtime_error("No Lode server answers at " + server.url + ". Start lode-server there first.");
             }
+#ifdef __APPLE__
             status("starting the server");
             server.start(opts.config);
             status("");
+#else
+            throw std::runtime_error("No Lode server answers at " + server.url + ". Use --server to connect to a running instance.");
+#endif
         }
         if (!opts.server.empty()) {
             opts.model = server.model_id();

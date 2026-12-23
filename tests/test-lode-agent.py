@@ -236,7 +236,7 @@ class AgentTest(unittest.TestCase):
         self.assertEqual((result.returncode, len(self.requests)), (1, 1))
         self.assertIn('context is full', result.stderr)
 
-    def test_starts_and_stops_the_server(self):
+    def test_local_server_autostart(self):
         bin_dir = self.directory / 'bin'
         bin_dir.mkdir()
         agent = shutil.copy(AGENT, bin_dir)
@@ -245,9 +245,15 @@ class AgentTest(unittest.TestCase):
         self.server.shutdown()
         self.server.server_close()
         result = self.run_agent(agent=agent)
-        self.assertEqual((result.returncode, result.stdout), (0, 'started\n'), result.stderr)
-        with self.assertRaises(ProcessLookupError):
-            os.kill(int((self.work / 'server.pid').read_text()), 0)
+        pid_file = self.work / 'server.pid'
+        if sys.platform == 'darwin':
+            self.assertEqual((result.returncode, result.stdout), (0, 'started\n'), result.stderr)
+            with self.assertRaises(ProcessLookupError):
+                os.kill(int(pid_file.read_text()), 0)
+        else:
+            self.assertEqual(result.returncode, 1, result.stderr)
+            self.assertIn('Use --server', result.stderr)
+            self.assertFalse(pid_file.exists())
 
     def test_server_on_another_machine(self):
         port = self.server.server_port

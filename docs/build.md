@@ -1,5 +1,7 @@
 # Build Lode from source
 
+## macOS
+
 Requires Apple Silicon, Apple Command Line Tools and CMake. Python 3.10+ is
 needed for the setup wizard, expert preparation and the Python checks. The
 Python dependencies are those of the bundled GGUF package; see
@@ -38,9 +40,31 @@ saved configuration directly. To prepare experts by hand from the checkout:
 `MODEL` must name the first GGUF shard and `EXPERTS` a new output directory.
 Keep the original shards alongside the generated files.
 
+## Linux agent
+
+On Linux, CMake builds only the `lode` coding agent. It needs a C++17 compiler,
+CMake, libcurl 7.85 or later and libedit development headers. The server and
+its model stay on an Apple Silicon Mac, and automatic server launch is a
+macOS feature. Build and install the Linux agent manually.
+
+On Debian 13, run these commands from the checkout:
+
+```sh
+sudo apt install build-essential cmake libcurl4-openssl-dev libedit-dev python3
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build --parallel
+python3 tests/test-lode-agent.py build/bin/lode
+cmake --install build --component lode --prefix "$HOME/.local"
+```
+
+Start [a network-accessible Lode server](../configs/README.md#serve-other-machines)
+on the Mac. From a project directory on Linux, connect with
+`~/.local/bin/lode --server http://your-mac:8080`. The agent needs no local
+model files or configuration for this.
+
 ## Checks
 
-None of these needs the model. The native tests cover the Qwen4 Metal
+These macOS checks need no model unless noted. The native tests cover the Qwen4 Metal
 kernels, SSD expert streaming, the expert caches, context growth and state,
 and the chat template and tool-call parsing that the agent relies on
 (see [tool calls](tool-calls.md#checks)). The Metal tests use the GPU.

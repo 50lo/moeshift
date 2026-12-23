@@ -75,6 +75,9 @@ the server. The model ID is `qwen4-35b-a3b-rco-gsq-iq3-xxs`, and the API is at
 Then run `lode` in a project directory. It starts the server if
 none is running.
 
+To connect from Linux, [build the agent](docs/build.md#linux-agent) and
+point it at the Mac with `lode --server http://your-mac:8080`.
+
 ## Configuration
 
 The Qwen4 preset uses a [192K-token context window](configs/README.md#192k-context-window).

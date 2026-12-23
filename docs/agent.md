@@ -10,12 +10,15 @@ cd /path/to/project
 /path/to/checkout/build/bin/lode
 ```
 
-It reads the same configuration as `lode-server` (`--config` selects another
+On macOS, it reads the same configuration as `lode-server` (`--config` selects another
 file) and uses its single Qwen4 model profile. It connects to
 the server on the configured port. If none is running, it starts the `lode-server`
 next to it and stops that server when it exits.
 
 ## A server on another machine
+
+The [Linux agent build](build.md#linux-agent) connects to a running server on
+a Mac.
 
 `--server` points the agent at a `lode-server` that already runs elsewhere, so
 the engine can have a Mac to itself. The agent still works on the files of the
@@ -34,7 +37,7 @@ lode --server my-home-computer.local
 
 The server has to [listen on the network](../configs/README.md#serve-other-machines).
 `lode-server` itself speaks plain HTTP, so an `https://` address needs a
-reverse proxy in front of it, with a certificate that macOS trusts.
+reverse proxy in front of it, with a certificate that the agent's system trusts.
 
 The machine with the agent needs no configuration. The agent gets the single
 model ID from the running server and uses a 196,608-token conversation limit.
