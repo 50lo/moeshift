@@ -29,13 +29,16 @@ batches at the user boundary and the end of the prompt. Different batch
 boundaries can change numerical rounding and the generated text, even at
 temperature zero. Requests with prompt caching keep the configured checkpoints.
 
-The Qwen4 preset normally uses full-layer reads starting at 1,024 tokens. [Mode 2](../../configs/README.md#repeated-coding-requests-on-a-32-gb-mac)
-uses 256 tokens on packed Qwen4-35B-A3B and reads through file descriptors
-in both phases so macOS can reuse clean pages without mapping the expert
-files into the worker. Packed Qwen4-35B-A3B alternates two layer buffers
-so Metal can use a layer directly while the next one loads. With the
-ordinary layout, Qwen4-35B-A3B copies disjoint experts from the staged
-layer into their slots concurrently.
+Packed Qwen4-35B-A3B reads full layers for batches of at least 128 tokens.
+A smaller batch reads only the experts it routes to. With the ordinary layout,
+full-layer reads start at 1,024 tokens. Mode 1 reads prompt batches past the
+macOS file cache, so a prompt does not push out the expert pages that the next
+reply reads. [Mode 2](../../configs/README.md#repeated-coding-requests-on-a-32-gb-mac)
+reads through file descriptors in both phases so macOS can reuse clean pages
+without mapping the expert files into the worker. Packed Qwen4-35B-A3B
+alternates two layer buffers so Metal can use a layer directly while the next
+one loads. With the ordinary layout, Qwen4-35B-A3B copies disjoint experts
+from the staged layer into their slots concurrently.
 
 ### Qwen4 code edits
 
@@ -130,12 +133,12 @@ experts, slot tables and protected scores, so the next reply starts with the
 cache of the previous one. A prompt batch copies the experts that a kept
 window holds and reads only the others, for single experts and for full
 layers. The first prompt has nothing to keep and activates only the layer
-buffers. So does a prompt from its second full-layer batch on: each such batch
-reads every expert file, and the file cache needs the memory more than the
-next reply needs the windows. While the windows are kept, a prompt holds the
-decode range instead of releasing it. The `packed streaming` diagnostic
-reports how many windows can be kept: 30 of 40 with 60 protected slots, 34
-with 120 and 11 with six.
+buffers. So does a prompt from its second long batch on, which is one of at
+least 1,024 tokens, or 256 in mode 2: each such batch reads every expert
+file, and the file cache needs the memory more than the next reply needs the
+windows. While the windows are kept, a prompt holds the decode range instead
+of releasing it. The `packed streaming` diagnostic reports how many windows
+can be kept: 30 of 40 with 60 protected slots, 34 with 120 and 11 with six.
 
 Expert execution uses the common Metal phase identifiers in
 `ggml/src/ggml-metal/ggml-metal-impl.h`: `ALL` (0), `RESIDENT` (1), and

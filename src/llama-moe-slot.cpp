@@ -2154,7 +2154,9 @@ install_timing start_demand(
 
     bool prefill_pipeline_enabled(int n_rows) const {
 #if defined(__APPLE__) && TARGET_OS_OSX
-        const int min_rows = cached_packs ? 256 : (model.arch == LLM_ARCH_INKLING2_LOOP ? 512 : 1024);
+        // Packed Qwen4 reads a whole layer faster than its single experts
+        // from about 120 prompt tokens on (16 GB M1, 6 and 60 protected slots).
+        const int min_rows = prompt_bytes ? 128 : (model.arch == LLM_ARCH_INKLING2_LOOP ? 512 : 1024);
         if (!llm_arch_supports_les(model.arch) || n_rows < min_rows) {
             return false;
         }
@@ -3211,10 +3213,11 @@ void llama_moe_slot_runtime::process(
     if (state.prompt_pack && !window_mode && (layer == 0 || (layer == pimpl->last_moe_layer && !pipelined_prefill))) {
         // At both boundaries the previous use of the bank is complete.
         pimpl->stop_prefill_read();
-        if (layer == 0 && pipelined_prefill) {
+        if (layer == 0 && pipelined_prefill && n_rows >= (pimpl->cached_packs ? 256 : 1024)) {
             // Every pipelined batch reads all expert files. From the second
-            // one on the file cache needs the memory more than the next
-            // reply needs the kept windows.
+            // long one on the file cache needs the memory more than the next
+            // reply needs the kept windows. Long is what read full layers
+            // before they started at 128 rows: 256 in mode 2, 1,024 otherwise.
             if (pimpl->prompt_keeps && pimpl->prompt_long) {
                 for (auto & st : pimpl->layers) st.kept.reset();
                 pimpl->prompt_keeps = false;

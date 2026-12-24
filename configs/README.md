@@ -102,8 +102,8 @@ configured context window and one checkpoint. Restart the server after editing.
 }
 ```
 
-Mode 2 lets macOS cache expert reads across prompts. It starts overlapping
-full-layer reads at 256 tokens. It keeps the active conversation and skips
+Mode 2 lets macOS cache expert reads across prompts, including the
+full-layer reads of prompt batches. It keeps the active conversation and skips
 the separate archive of previous conversations, which otherwise has an
 8 GiB budget. Returning to an unrelated conversation may require processing
 its prompt again. macOS can use spare RAM for reclaimable file pages beyond
@@ -117,6 +117,36 @@ respectively.
 Keep `cache_prompt` enabled in your client and put stable context before
 frequently edited text. See the [edit benchmark](../benchmarks/README.md#qwen4-code-edits)
 and [checkpoint policy](../docs/les/adaptive-prefill.md#qwen4-code-edits).
+
+### Coding requests on a 16 GB Mac
+
+Keep `LLAMA_MOE_PREFILL_PIPELINE` at `1`, the preset's value. Mode 1 reads
+prompts past the macOS file cache. On 16 GB that cache cannot hold the
+12.6 GB of expert files, and a prompt read through it pushes out the expert
+pages which the next reply needs. For faster replies change these two fields
+in the model's `env` object and restart the server:
+
+```json
+{
+  "LLAMA_MOE_PROTECTED_SLOTS": 60,
+  "LLAMA_MOE_PREFETCH_READ": 0
+}
+```
+
+Measured on a 16 GB M1 Mac mini with a 131,072-token window, on a
+6,071-token conversation with twelve follow-ups of 22 to 957 tokens:
+
+| Protected slots | Lookahead reads | Decode | Peak physical footprint |
+|---:|---:|---:|---:|
+| 6 (preset) | 2 (preset) | 14.63 and 14.68 tok/s | 1.89 GB |
+| 6 | 0 | 15.10 and 15.33 tok/s | 1.89 GB |
+| 60 | 0 | 15.56 tok/s | 4.45 GB |
+| 120 | 0 | 15.96 tok/s | 7.24 GB |
+
+Mode 2 with 60 slots gave 13.78 to 15.00 tok/s on the same conversation and
+took 7% longer to read its prompts. In coding-agent tasks the two modes
+decoded alike and mode 1 read requests of 256 to 1,023 tokens 7% faster. See
+the [measurements](../docs/qwen4-coding-performance.md#reading-time-by-prompt-size-on-the-base-m1).
 
 ## Images with Qwen4
 
