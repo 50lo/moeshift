@@ -674,7 +674,8 @@ memory limit of this chip, about 61 GB/s. The routed experts do not: they take
 11.6 ms per token for 0.38 GB, 33 GB/s. Another 13 ms per token reads no
 weights. This is measurement
 [P5](reports/Qwen4%20coding%20performance%20next%20experiments.md#p5-effective-gbs-per-weight-class-timed-in-place)
-for the base M1 at `b7d9365`. The M1 Pro was not measured.
+for the base M1 at `b7d9365`. This per-weight-class profile was run on the
+base M1 only.
 
 **Method.** A temporary build encodes the kernels of one weight class twice in
 the unchanged decode pass. The second copy writes to scratch memory and reads
@@ -873,16 +874,45 @@ hyper-connection kernel with the separate projection and mixing. On this
 machine it runs the new variants, and it fails when the base M1 selection is
 given the wrong kernel. All 23 native tests pass.
 
-Not tested: the M1 Pro and M4 Pro, where the only change is the lane split
-for the IQ2_XS and IQ2_XXS down projections of two layers; contexts near
-128K; the coding-agent tasks; the Python checks. Two of these settings are
-open for the M1 Pro: the IQ3_S grid in threadgroup memory, and the lane split
-for its IQ3_XXS and IQ2_S down projections.
+The M1 Pro conversation and code prompt results are [below](#expert-kernel-settings-on-the-m1-pro).
+The M4 Pro, contexts near 128K, coding-agent tasks and Python checks remain
+unmeasured for these changes. The IQ3_S grid in threadgroup memory and the
+lane split for IQ3_XXS and IQ2_S down projections remain open on the M1 Pro.
 
 This closes E7 for the base M1. Of the 54.2 ms of GPU time per token that
 remain, about 32 ms are dense projections, nearly all at the memory limit,
 about 10 ms are routed experts, which the arithmetic bounds, and 12 to 13 ms
 read no weights.
+
+### Expert kernel settings on the M1 Pro
+
+The three commits through `4937df6` produced no measurable end-to-end speedup
+over `1e34afc` on the 32 GB M1 Pro. The dispatch change on this GPU is the
+lane split for IQ2_XS and IQ2_XXS down projections in two expert layers.
+
+Both Release Metal builds used Qwen4-35B-A3B GSQ-RCO IQ3_XXS, a
+196,608-token slot, Q8_0 KV, pipeline mode 2, 120 protected slots and zero
+lookahead reads. Three pairs ran in before/after, after/before,
+before/after order. Each round warmed a fresh worker, then ran a
+6,071-token opening with five cached follow-ups and 256 generated tokens
+per reply. A separate 5,551-token code prompt generated 512 tokens.
+Conversation decode pools the six replies within each round. The table
+reports the median across rounds for each build.
+
+| Measure | `1e34afc` | `4937df6` | Change |
+|---|---:|---:|---:|
+| Conversation decode | 29.332 tok/s | 29.351 tok/s | +0.07% |
+| Follow-up decode | 29.689 tok/s | 29.712 tok/s | +0.08% |
+| Code prompt decode | 28.093 tok/s | 28.080 tok/s | −0.05% |
+| Conversation opening prefill | 15.467 s | 15.386 s | −0.52% |
+| Conversation total inference | 75.303 s | 75.270 s | −0.04% |
+| Code prompt total inference | 32.275 s | 32.305 s | +0.09% |
+
+Conversation decode changed by +0.31%, +0.28% and −1.38% across the three
+pairs. Code decode changed by +2.19%, +0.53% and −0.80%. Request and reply
+hashes, token counts and cache reuse matched in all six runs. Peak combined
+router and worker footprint was 7.16–7.21 GB, and swap held at 404 MiB.
+Both builds passed `test-metal-moe-phases` on the M1 Pro.
 
 ## M1 Pro follow-up measurements and next experiments
 
