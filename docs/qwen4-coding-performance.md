@@ -7,6 +7,255 @@ short replies with a shared prefix. Warm generation on a separate coding
 prompt rose from 26.13 to 27.38 tokens/s, about 5%. We did not reproduce
 a tenfold increase in generation speed.
 
+## Recommended next work
+
+Updated on 2026-12-24. The code is `4937df6` with the changes of
+["GPU time per token as a readout"](#gpu-time-per-token-as-a-readout) and
+["Reading time by prompt size on the base M1"](#reading-time-by-prompt-size-on-the-base-m1),
+which are not committed. "Base M1" is the 16 GB Mac mini and "M1 Pro" the
+32 GB M1 Pro. P, E and A numbers name work items in the
+[experiments report](reports/Qwen4%20coding%20performance%20next%20experiments.md),
+which describes each of them in full. Sizes are estimates unless marked
+measured.
+
+**Where a token goes on the base M1.** In the coding-agent tasks a generated
+token takes 68 to 71 ms: about 55 ms of GPU work, 11 to 14 ms in which the GPU
+waits for expert reads and 1 to 2 ms on the host. Of the GPU work, about 32 ms
+are dense projections at the memory limit of about 61 GB/s, about 10 ms are
+routed experts bound by arithmetic, and 12 to 13 ms read no weights. So about
+42 ms are at a floor that kernel work cannot move. More kernel arithmetic is
+not recommended: two rewrites of the IQ3_S inner loop were slower and not
+exact. The wait for reads is bound by memory. A token misses about 48
+experts, about 26 of them come from the SSD, and each of those costs about
+0.63 ms. With 60 protected slots the decode windows hold 3.55 GB and the file
+cache 4 to 5 GB of the 12.56 GB of expert files. A perfect cache policy would
+halve the misses, and no policy that works without the future came near it
+([measured](#expert-cache-policy-against-a-perfect-one)).
+
+**Where an agent run goes on the base M1.** With these changes a run of the
+five tasks has 27 to 33 requests, 360 to 504 s of writing and 82 to 98 s of
+reading. The 13 to 15 requests with 256 to 1,023 new tokens take 48 to 56 s
+of the reading. From about 330 new tokens on, the GPU is the limit with
+about 5.1 ms per prompt token. Below that, loading experts is
+([measured](#reading-time-by-prompt-size-on-the-base-m1)).
+
+**Status of the report's items.** P1, P2, P3, P5 and P8 are measured, and the
+GPU-time part of P6 is in the tree as `env.LLAMA_GPU_TIME`. E7 is done for
+the base M1 and gave 2.1% and 1.8%. P3 led to full-layer reads from 128
+prompt tokens: in mode 1 the agent tasks now read a request of 256 to 1,023
+new tokens in 27% less time. The kernel stage of E1 is done on the local branch
+`experiment/mtp-shared-rows`, which is not merged: MTP verification became 10
+to 18% faster there and is still slower than plain decoding in conversations
+and agent tasks on the base M1. E3 and policy work after P8 are not
+recommended (below). Everything else is open.
+
+**Settings for the base M1.** Use pipeline mode 1, which is the preset's
+value, with 60 protected slots and zero lookahead reads. Mode 2 was this
+log's setting for the base M1 until now. It reads prompts through the file
+cache, which cannot hold the expert files in 16 GB. With these changes mode 1
+reads mid-size requests of the agent tasks 7% faster than mode 2 and decodes
+at least as fast
+([comparison](#coding-agent-tasks-with-mode-1-and-full-layer-reads-from-128-tokens)).
+
+**Order of work.**
+
+| Order | Item | Why | Expected size | Effort |
+|---|---|---|---|---|
+| 1 | E2 | Removes whole re-reads after a restart or a change of conversation: 32 s at 6K and 788 s at 127K (measured) | Largest gain in wall-clock time, no change in tok/s | Days to 2 weeks |
+| 2 | Repeat the reading series on the M1 Pro (new, below) | The full-layer threshold changed for both modes without a measurement there, and mode 1 was at least as fast as mode 2 on the base M1 | Unknown | Hours on that machine |
+| 3 | Base M1 expert settings on the M1 Pro (below) | The kernels exist and were not tried there | Unknown | Hours on that machine |
+| 4 | Fuse small decode kernels (below) | 12 to 13 ms per token read no weights, in about 2,220 dispatches | 1 to 3% decode | 1 to 2 weeks |
+| 5 | A5 | The first request of every agent task reads 642 to 680 tokens in two batches, about 5 s (measured) | About 17 s per run of the five tasks (the report's estimate) | 1 to 3 days |
+| 6 | Time prompt batches per weight class on the base M1 (new, below) | Prompts over 330 tokens are bound by the GPU at 5.1 ms per token, and nothing says which kernels take it | Unknown | 1 to 2 days |
+
+### 1. Keep more checkpoints and persist conversation state to SSD (E2)
+
+Follow the report. Nothing has to be measured first. Stage 1 (several
+checkpoints per conversation) stands alone and takes days.
+
+### 2. Repeat the reading series on the M1 Pro
+
+**What.** On the M1 Pro, measure the reading time by prompt size and the
+decode rate after each prompt in pipeline modes 1 and 2, on `4937df6` and on
+the build with full-layer reads from 128 tokens. Use the paste sizes of
+`benchmarks/qwen4-128k.py`: `--copies 1 --max-tokens 64 --follow-ups 30
+--follow-up-tokens 64 --paste-chars 300,600,1300,2400,5200` sends two 22-token
+questions and one paste in turn, and the pastes add 71, 128, 250, 445 and 932
+tokens, each size twice. Set `env.LLAMA_GPU_TIME` to `1` and read the wait for
+expert reads per reply from the server log with `benchmarks/gpu-time.py`. Two
+runs per setting in mirrored order, with 120 protected slots and zero
+lookahead reads, as in the M1 Pro sections of this log.
+
+**Why.** Packed Qwen4 now reads full layers from 128 prompt tokens in both
+modes. Before, mode 1 started at 1,024 tokens and mode 2 at 256. On the base
+M1 that cut the reading time of twelve follow-ups by 18% in mode 1 and by 6%
+in mode 2, and a full-layer read paid from about 120 tokens on. The M1 Pro
+has a faster SSD and GPU and holds all expert files in its file cache in mode
+2, so the best threshold can differ: an earlier trial there with 17 tokens
+took 1.44 s for a 22-token follow-up against 0.53 s. In the same series
+mode 1 decoded 11% faster than mode 2 on the base M1, because it reads
+prompts past the file cache and copies cached experts from a mapping. In the
+agent tasks the two modes decoded alike. The advice to use mode 2 on the M1
+Pro is older than both results.
+
+**Where.** `prefill_pipeline_enabled` in `src/llama-moe-slot.cpp` holds the
+threshold (128 for the packed layout). `llama_moe_slot_runtime::process` in
+the same file releases the kept windows at a prompt's second batch of at least
+1,024 tokens, or 256 in mode 2. `configs/README.md` and
+`docs/les/adaptive-prefill.md` describe the modes.
+
+**Acceptance criteria.** A table like the one in
+["Reading time by prompt size on the base M1"](#reading-time-by-prompt-size-on-the-base-m1)
+for the M1 Pro, with equal reply hashes in all runs. If prompts between 128
+tokens and a mode's old threshold are slower than on `4937df6`, the threshold
+of that mode goes back up, for that device only if the base M1 numbers would
+suffer otherwise. If mode 1 decodes at least 3% faster than mode 2 in both
+runs and reads no slower, the advice in `configs/README.md` changes to mode
+1.
+
+**Dependencies and constraints.** Needs the M1 Pro. The file cache outlives
+the server, so a run inherits the expert pages of the run before it: start
+each setting twice and report both.
+
+### 3. Try the base M1 expert settings on the M1 Pro
+
+**What.** On the M1 Pro, select the IQ3_S expert kernels that keep the grid
+table in threadgroup memory (`kernel_mul_mv_id_iq3_s_f32_wide_tg` and
+`kernel_mul_mv_id_iq3_s_f32_down8_tg`) in place of `_wide` and `_down8`, and
+the lane-split kernels `kernel_mul_mv_id_iq3_xxs_f32_down8` and
+`kernel_mul_mv_id_iq2_s_f32_down8` for the 512-column down projections in
+place of `_wide`. Measure each against the present selection.
+
+**Why.** On the base M1 the threadgroup grid made the IQ3_S kernels 6 to 13%
+faster alone, and the lane split made the IQ3_XXS and IQ2_S down projections
+about 45% faster alone. The M1 Pro still reads the IQ3_S grid from constant
+memory and leaves 16 of 32 lanes idle in those two down projections, because
+nothing could be measured there. The report says arithmetic bounds the
+kernels on the M1 Pro, so the gain may be larger than the 2% of the base M1.
+
+**Where.** The device blocks at the end of
+`ggml_metal_library_get_pipeline_mul_mv_id` in
+`ggml/src/ggml-metal/ggml-metal-device.cpp`. The kernels are already in
+`ggml/src/ggml-metal/ggml-metal.metal`.
+
+**Acceptance criteria.** `test-metal-moe-phases` passes on the M1 Pro; it
+compares the selected kernels with the general kernel bit for bit on the
+machine it runs on. Follow-up decode on the 5,551-token coding replay improves
+by at least 1% in medians of three interleaved runs with unchanged reply
+hashes. Otherwise the M1 Pro selection stays as it is.
+
+**Dependencies and constraints.** Needs the M1 Pro. The threadgroup-grid
+kernels copy the 512-entry grid with 64 threads, so they need two SIMD groups
+per thread group and 2,048 bytes of threadgroup memory; the present M1 Pro
+selection sets one SIMD group for the IQ3_S gate and up projections.
+
+### 4. Fuse small decode kernels
+
+**What.** In the Qwen4 decode encoder, merge chains of small kernels that
+read no weights into single kernels. Start with the most frequent kinds of a
+decode pass: 124 RMS_NORM, 120 GLU, 81 MIX4, 80 INJECT4 and 212 row, concat
+and sort operations (L2_NORM, GET_ROWS, CONT, ARGSORT, TOP_K, CONCAT).
+
+**Why.** A decode pass has about 1,420 graph nodes that read no weights and
+about 2,220 dispatches, and they take 12 to 13 ms. Measured on the base M1:
+797 of these kernels cost 2.83 ms, 3.5 µs each, and fusing the
+hyper-connection up projection with its mixing step removed 80 dispatches and
+took 0.19 to 0.32 ms off a token, 2 to 4 µs per dispatch. About 300 fewer
+dispatches would be 1% of a token. The fused kernel also cut the 6,071-token
+prefill from 31.67 to 31.16 s.
+
+**Where.** `ggml/src/ggml-metal/ggml-metal-ops.cpp` (`ggml_metal_op_encode_impl`,
+`ggml_can_fuse_ext`, and `can_fuse_hc` with `kernel_qwen4_hc_mv` as the
+model), `ggml/src/ggml-metal/ggml-metal.metal`,
+`tests/test-metal-moe-phases.cpp` (`test_qwen4_projection` compares a plain
+graph with the decode graph bit for bit).
+
+**Acceptance criteria.** The test shows every fused chain bit-identical to
+the unfused graph. GPU busy time per token falls in place. Decode improves by
+at least 1% in medians of three interleaved runs on the base M1, counted over
+all fused chains together. Reply hashes are unchanged. A chain that fails one
+of these is removed.
+
+**Dependencies and constraints.** Measure with the
+[GPU time readout](#gpu-time-per-token-as-a-readout). The shader library is
+compiled with Metal's default options, which allow fast math, so a fused
+expression can round differently from the separate kernels; such a chain is
+dropped, not accepted with a tolerance. The recurrent state update is not
+idempotent and cannot be timed by encoding it twice.
+
+### 5. Make the instructions checkpoint independent of the project (A5)
+
+Follow the report. In the runs of
+["Coding-agent tasks with mode 1 and full-layer reads from 128 tokens"](#coding-agent-tasks-with-mode-1-and-full-layer-reads-from-128-tokens)
+the first request of each task read 642 to 680 new tokens in two batches,
+which took 4.5 to 6.0 s.
+
+### 6. Time prompt batches per weight class on the base M1
+
+**What.** For prompt batches of 256, 512 and 1,024 tokens on the 6,071-token
+conversation, measure the GPU time per kernel class in place, as
+["Decode time per weight class on the base M1"](#decode-time-per-weight-class-on-the-base-m1)
+did for a decode step: dense projections, routed experts, attention with its
+indexer, recurrent layers, and the kernels that read no weights. Also record
+GPU busy and idle time per batch.
+
+**Why.** From about 330 new tokens on a prompt is bound by the GPU: about 5.1
+ms per token plus 0.8 s per request on the base M1. Requests with at least 256
+new tokens are 15 to 17 of the 27 to 33 requests of an agent run and take 65
+to 74 s of its 82 to 98 s of reading, and long prompts are bound the same way
+(31 s for 6,071 tokens). The decode step was profiled per weight class and
+that found the slow expert kernels of E7. No such profile exists for prompt
+batches on this machine, so it is unknown whether any of the 5.1 ms is above a
+floor.
+
+**Where.** `ggml/src/ggml-metal/ggml-metal-context.m` (`compute_graph`
+commits the command buffers of a prompt batch; `ggml_metal_synchronize`
+holds the readout for decode passes), `ggml/src/ggml-metal/ggml-metal-ops.cpp`
+(`ggml_metal_op_encode_impl`, where a class can be encoded twice for timing).
+
+**Acceptance criteria.** A table of GPU time per class and batch size, with
+the bytes of weights each class reads and its effective GB/s. One sentence
+says which classes are below the memory limit of about 61 GB/s or the
+arithmetic rate of the decode kernels, if any. No change to the tree is
+required.
+
+**Dependencies and constraints.** The recurrent state update is not
+idempotent and cannot be timed by encoding it twice. Prompt batches keep
+full layers of experts in two buffers, so a probe must not hold a third.
+
+### Not recommended
+
+- More MTP work on the base M1. After the shared-row kernels a three-row pass
+  still costs 2.29 single passes: routed experts are multiplied once per row
+  and the GPU waits 40 ms per pass for expert reads.
+- E5. The host takes 0.8 ms per token in agent tasks, so resampling after a
+  grammar rejection cannot explain a gap of 3 to 5 ms.
+- E6 on the base M1. Its 121 compute passes cost about 1.2 ms per token in
+  total. It remains a target on the M1 Pro.
+- E8 at its estimate of 10%. That assumed 1.35 single passes for three rows.
+  At the measured 2.29 a forced token saves about a quarter of a step, about
+  3% of decode time if 12% of tokens are forced. P4 is cheap and offline, and
+  is worth running only to decide whether E8 stays on the list.
+- Grid tables in constant memory, 16 rows per SIMD group, and other counts of
+  SIMD groups per thread group for the expert kernels: all measured, none
+  faster.
+- E3 on the base M1. Its condition holds: loading experts is about two
+  thirds of a 22-token request. But a run of the five agent tasks has only 7
+  to 12 requests of up to 32 tokens, 0.86 to 0.97 s each, so halving their
+  loading time saves 2 to 4 s of a run of 450 s or more. Its second part,
+  refilling the ten windows that a prompt clears, addresses a part of the
+  colder start of a reply: the first 32 tokens after a prompt miss 72
+  experts per token against 45.5 later, about 0.3 s per reply.
+- Cache policy work after P8: other half-lives and recent-slot counts, votes
+  for experts the router almost selected, reading those ahead. None removed
+  more than 7% of the misses, and the read-ahead cost more than it saved
+  ([measured](#expert-cache-policy-against-a-perfect-one)).
+- Lookahead reads with 60 protected slots, and switching the GPU keepalive
+  off ([measured](#gpu-time-per-token-as-a-readout)).
+- Mode 2 on the base M1, and a switch that makes mode 2 read prompts past
+  the file cache. The switch recovered about half of the difference to mode
+  1 in one series, and mode 1 already does this.
+
 ## Test conditions
 
 - Baseline was commit `826dbcb` in [50lo/moeshift](https://github.com/50lo/moeshift),
@@ -883,6 +1132,347 @@ This closes E7 for the base M1. Of the 54.2 ms of GPU time per token that
 remain, about 32 ms are dense projections, nearly all at the memory limit,
 about 10 ms are routed experts, which the arithmetic bounds, and 12 to 13 ms
 read no weights.
+
+### GPU time per token as a readout
+
+`env.LLAMA_GPU_TIME` set to `1` makes the worker log the GPU time of every
+decode pass, and
+[`benchmarks/gpu-time.py`](../benchmarks/README.md#gpu-time-per-token)
+summarises the log per request. This is the GPU-time part of
+[P6](reports/Qwen4%20coding%20performance%20next%20experiments.md#p6-record-machine-state-with-every-benchmark-run).
+A decode pass is 42 command buffers that run one after another. Busy is the
+time inside them, idle the time between them, and read the part of idle in
+front of a buffer that waits for an expert read. Measured on 2026-12-24 on
+`4937df6` with the readout added, mode 2, 60 protected slots, zero lookahead
+reads, swap at zero.
+
+Five requests of the code prompt in one server, 332 passes each:
+
+| Request | GPU busy per token | Standard error | Read wait per token |
+|---:|---:|---:|---:|
+| 1 | 54.057 ms | 0.050 | 15.08 ms |
+| 2 | 54.050 ms | 0.046 | 13.67 ms |
+| 3 | 54.034 ms | 0.044 | 14.01 ms |
+| 4 | 54.048 ms | 0.049 | 13.71 ms |
+| 5 | 53.994 ms | 0.049 | 13.81 ms |
+
+The means agree within 0.063 ms, so a kernel change of 0.1 ms per token shows
+in one pair of requests. 96% of the idle time is read wait, 14.06 of 14.59 ms.
+The conversation and the code prompt return the same replies as on the build
+before. Decode with the switch off was not measured against that build in one
+series.
+
+**GPU keepalive.** Two interleaved rounds per setting. A round is the
+6,071-token conversation with five follow-ups of 256 tokens, then the code
+prompt on a new server:
+
+| `env.LLAMA_GPU_KEEPALIVE` | Conversation decode | GPU busy | Code prompt decode | GPU busy |
+|---|---:|---:|---:|---:|
+| `1` | 14.82 and 14.95 tok/s | 55.49 and 55.49 ms | 13.98 and 14.04 tok/s | 54.03 and 54.08 ms |
+| `0` | 14.87 and 14.85 tok/s | 55.46 and 55.46 ms | 13.78 and 13.78 tok/s | 54.76 and 54.78 ms |
+
+After a long prompt the setting makes no difference. After the 39-token code
+prompt on a new server, the GPU needs 0.7 ms more per token without it and
+decode is 1.6% slower. It stays on.
+
+**Lookahead reads.** One round per value of `env.LLAMA_MOE_PREFETCH_READ`:
+
+| Lookahead reads | Conversation decode | GPU busy | Read wait | Code prompt decode |
+|---:|---:|---:|---:|---:|
+| 0 | 14.96 tok/s | 55.52 ms | 9.42 ms | 14.04 tok/s |
+| 1 | 14.45 tok/s | 58.40 ms | 8.87 ms | 13.65 tok/s |
+| 2 | 14.50 tok/s | 58.64 ms | 8.47 ms | 13.69 tok/s |
+| 3 | 14.53 tok/s | 58.60 ms | 8.31 ms | 13.87 tok/s |
+
+Predicting the experts of the next layer costs 2.9 to 3.1 ms of GPU time per
+token and takes 0.6 to 1.1 ms off the read wait. A trace of the code prompt
+with two reads shows why. The server made 40.6 lookahead reads per token. 55%
+of the predicted experts were used by the next layer, but most of those were
+in its window already: the predictions named 17% of the experts that the
+layer then missed. A read also starts only one layer ahead, about 1.4 ms,
+and a read from the SSD took 0.9 ms (median). With 60 protected slots, zero
+lookahead reads are right. The same holds with the six slots of the preset,
+which the [next section](#reading-time-by-prompt-size-on-the-base-m1)
+measures.
+
+A regression over the tokens of that trace gives the cost of one read: about
+0.63 ms of read wait when it comes from the SSD, 0.04 ms when the file cache
+serves it, and 40 to 50 µs of GPU busy time in both cases, because the copy
+competes with the GPU for the memory bus.
+
+### Reading time by prompt size on the base M1
+
+This is
+[P3](reports/Qwen4%20coding%20performance%20next%20experiments.md#p3-break-down-reading-time-per-request-on-the-base-m1).
+One server per run reads the 6,071-token prompt and then twelve follow-ups
+that add 22, 230, 75, 868, 102, 417, 22, 469, 116, 957, 59 and 232 tokens,
+each answered with 64 tokens at temperature zero. The added text is excerpts
+of two documents of this repository. All runs of this section return the same
+13 replies. They use 60 protected slots and zero lookahead reads unless a row
+says otherwise. Measured on 2026-12-24, one run per column unless two values
+are given, swap at zero. "Before" is `4937df6`.
+
+**Where the time of a request goes.** Mode 2, before the change, from a trace
+of one run:
+
+| New tokens | Request | Pass over the 40 layers | Different experts per layer | Of which in kept windows | Read from the SSD, prompt and reply |
+|---:|---:|---:|---:|---:|---:|
+| 22 and 22 | 0.86 and 0.94 s | 0.76 and 0.82 s | 63 and 60 | 30 and 28 | 1.7 and 1.9 GB |
+| 59 and 75 | 1.99 and 2.05 s | 1.84 and 1.87 s | 119 and 121 | 43 and 41 | 4.2 and 3.5 GB |
+| 102 and 116 | 2.40 and 2.71 s | 2.23 and 2.53 s | 131 and 144 | 46 and 49 | 4.3 and 4.9 GB |
+| 230 and 232 | 3.64 and 3.95 s | 3.42 and 3.74 s | 167 and 173 | 48 and 51 | 5.9 and 6.4 GB |
+| 417 and 469 | 3.20 and 3.39 s | 2.93 and 3.07 s | 177 and 191 | 51 and 52 | 10.0 and 10.2 GB |
+| 868 and 957 | 5.32 and 5.87 s | 4.91 and 5.35 s | 205 and 209 | 53 and 53 | 9.7 and 10.5 GB |
+
+About 90% of a request is the pass over the layers. Tokenizing, comparing
+with the cached tokens, the checkpoint and the phase changes take 0.10 s for
+22 tokens and 0.5 s for 957. The fixed cost of a request is loading experts.
+A batch that reads single experts waits for them in every layer: it routes
+to 60 of the 256 experts of a layer with 22 tokens and to 120 to 170 with 59
+to 232, and the kept windows hold a half to a third of those. A full-layer
+batch reads all 40 files except what the kept windows and the file cache
+hold, which takes 2.2 to 2.6 s on this SSD. From about 330 tokens on the GPU
+is the limit, with about 5.1 ms per token and 0.8 s per request.
+
+**Pipeline mode.** Before the change:
+
+| Measure | Mode 2 | Mode 2, prompts read past the file cache | Mode 1 |
+|---|---:|---:|---:|
+| Reading, 12 prompts | 37.2 and 36.3 s | 33.9 s | 39.2 s |
+| Decode, 12 replies | 13.78 and 13.97 tok/s | 14.80 tok/s | 15.46 tok/s |
+| Read wait per token | 14.9 and 13.9 ms | 9.7 ms | 7.4 ms |
+| Expert reads over 0.4 ms per token, the ones from the SSD | 29.6 and 27.3 | 18.5 | 15.8 |
+| Read from the SSD, prompts and replies | 79 and 73 GB | 57 GB | 42 GB |
+| Expert files in the file cache, mean | 3.6 and 4.3 GB | 4.4 GB | 4.5 GB |
+| Peak physical footprint | 4.41 and 4.44 GB | 4.44 GB | 4.45 GB |
+
+Mode 2 reads a full-layer batch through the file cache, 10 GB at a time on a
+machine that holds 4 to 5 GB of expert pages. That pushes out the pages which
+the next reply would have used. Mode 1 switches its descriptors to uncached
+reads while it reads a prompt. The middle column is mode 2 with a temporary
+switch that does the same, and it recovers most of the difference. The rest
+comes from the mapped expert files of mode 1: a miss whose pages are in the
+file cache is copied from the mapping, and the reads under 0.4 ms took 134 µs
+there (median) against 230 µs through a descriptor. Mode 1 lost on reading
+only because it read full layers from 1,024 tokens: 4.01 and 4.34 s for 417
+and 469 tokens against 3.20 and 3.39 s.
+
+The 11% in decode is an upper value. The conversation is the same in every
+run and the file cache outlives the server, so a mode 1 run starts with
+expert pages of this conversation from the run before, and mode 2 discards
+them at its first full-layer batch. The
+[agent tasks](#coding-agent-tasks-with-mode-1-and-full-layer-reads-from-128-tokens)
+show a smaller difference.
+
+**Full-layer threshold.** Reading time per prompt in seconds. The columns
+marked "now" are the first version of the change, which differs from the
+final build only at a prompt's second batch (below), and every prompt of this
+series is one batch. "Mode 1, from 256" is the build before with a temporary
+switch:
+
+| New tokens | Mode 1, from 1,024 (before) | Mode 1, from 256 | Mode 1, from 128 (now) | Six slots, two lookahead reads, from 1,024 (before) | Same, from 128 (now) | Mode 2, from 256 (before) | Mode 2, from 128 (now) |
+|---:|---:|---:|---:|---:|---:|---:|---:|
+| 22 | 0.93 | 0.90 | 0.88 | 0.81 | 0.80 | 0.94 | 0.88 |
+| 22 | 0.81 | 0.80 | 0.79 | 0.78 | 0.76 | 0.86 | 0.83 |
+| 59 | 1.66 | 1.65 | 1.64 | 1.54 | 1.54 | 1.99 | 1.82 |
+| 75 | 2.00 | 1.88 | 1.90 | 1.69 | 1.65 | 2.05 | 1.95 |
+| 102 | 2.15 | 2.14 | 2.13 | 1.96 | 1.96 | 2.40 | 2.28 |
+| 116 | 2.38 | 2.29 | 2.28 | 2.15 | 2.15 | 2.71 | 2.52 |
+| 230 | 3.52 | 3.43 | **2.67** | 3.22 | **2.46** | 3.64 | **2.97** |
+| 232 | 3.40 | 3.38 | **2.66** | 3.21 | **2.52** | 3.95 | **3.17** |
+| 417 | 4.01 | 2.93 | **2.93** | 3.77 | **2.85** | 3.20 | 3.17 |
+| 469 | 4.34 | 3.15 | **3.16** | 4.14 | **3.10** | 3.39 | 3.38 |
+| 868 | 6.83 | 5.29 | **5.22** | 6.50 | **5.28** | 5.32 | 5.45 |
+| 957 | 7.18 | 5.70 | **5.70** | 7.02 | **5.64** | 5.87 | 5.89 |
+| All 12 | 39.2 | 33.5 | **32.0** | 36.8 | **30.7** | 36.3 | 34.3 |
+| Decode | 15.46 tok/s | 15.55 tok/s | 15.56 tok/s | 14.66 tok/s | 14.63 tok/s | 13.97 tok/s | 15.00 tok/s |
+| Peak physical footprint | 4.45 GB | 4.45 GB | 4.45 GB | 1.89 GB | 1.89 GB | 4.44 GB | 4.44 GB |
+
+Lower thresholds were tried on mode 2 with prompts read past the file cache.
+From 96 tokens, the 102- and 116-token prompts took 2.33 and 2.46 s against
+2.19 and 2.39 s with single experts. From 48 tokens, the 59- and 75-token
+prompts took 2.33 and 2.38 s against 1.75 and 1.88 s. A full-layer read costs
+the same 2.2 to 2.6 s whatever the batch needs, so it pays from about 120
+tokens on.
+
+**The change.** Packed Qwen4 now reads full layers from 128 prompt tokens in
+both modes, where mode 1 used 1,024 and mode 2 used 256. A prompt gives up its
+kept windows as before, at its second batch of at least 1,024 tokens in mode 1
+and of at least 256 tokens in mode 2. Reading the twelve prompts takes 18%
+less time in mode 1 with 60 slots, 16% less with the values of the six-slot
+preset, and 6% less in mode 2. Decode in mode 1 is unchanged: the final build
+gave 32.2 s and 15.64 tok/s, and 30.8 s and 14.64 tok/s with the six-slot
+values. Mode 2 decoded at 14.25, 14.37 and 15.00 tok/s in three runs with
+the new threshold, against 13.78 and 13.97 before. Those runs were hours
+apart and mode 2 varies with the state of the file cache, so this is not
+counted as a gain.
+
+**Prompts of more than one batch.** A prompt with more than 3,072 new tokens
+is read in batches of at most 3,072. The same requests on both builds, with
+the same replies, as reading time and decode rate of the 64-token reply:
+
+| New tokens | Mode 1 before | Mode 1 now | Mode 2 before | Mode 2 now |
+|---:|---:|---:|---:|---:|
+| 144 | 2.73 s, 16.09 tok/s | 2.29 s, 16.18 tok/s | | |
+| 2,890 | 15.69 s, 15.54 tok/s | 15.71 s, 15.58 tok/s | | |
+| 3,253 | 20.76 s, 14.56 tok/s | 19.99 s, 14.94 tok/s | 20.84 s, 14.92 tok/s | 20.69 s, 14.81 tok/s |
+| 3,387 | 21.48 s, 15.11 tok/s | 20.40 s, 15.16 tok/s | 21.61 s, 12.99 tok/s | 21.53 s, 12.91 tok/s |
+| 3,707 | 23.16 s, 16.01 tok/s | 21.59 s, 16.21 tok/s | | |
+
+In mode 1 the rest behind the first 3,072 tokens is now a full-layer read
+that still copies from the kept windows, which saves 0.8 to 1.6 s. In mode 2
+a rest of 315 tokens gives up the kept windows, before and now, and the reply
+starts cold. A first version of this change did the same in mode 1, and the
+reply after the 3,387-token prompt fell to 12.97 tok/s. Whether mode 2 should
+keep its windows there was not tried.
+
+**Protected slots and lookahead reads in mode 1.** The same series with the
+change:
+
+| Protected slots | Lookahead reads | Reading, 12 prompts | Decode, 12 replies | GPU busy per token | Read wait per token | Expert files in the file cache | Peak physical footprint |
+|---:|---:|---:|---:|---:|---:|---:|---:|
+| 6 | 2 | 30.7 and 30.5 s | 14.63 and 14.68 tok/s | 60.1 and 59.9 ms | 7.8 and 7.8 ms | 7.2 and 7.4 GB | 1.89 GB |
+| 6 | 0 | 30.8 and 30.5 s | 15.10 and 15.33 tok/s | 57.6 and 57.6 ms | 8.2 and 7.1 ms | 7.0 and 7.4 GB | 1.89 GB |
+| 60 | 0 | 32.0 s | 15.56 tok/s | 55.5 ms | 7.0 ms | 4.8 GB | 4.45 GB |
+| 120 | 0 | 32.1 s | 15.96 tok/s | 54.6 ms | 5.2 ms | 2.0 GB | 7.24 GB |
+
+The first row has the slot and lookahead values of the shipped preset.
+Without its two lookahead reads the same 1.89 GB decode 3 to 4% faster,
+because the prediction costs 2.4 ms of GPU time per token and saves no read
+wait. The preset was not changed: other machines were not measured. From 6
+to 60 slots decode gains 1.5 to 3% more for 2.56 GB, and from 60 to 120
+another 2.6% for 2.79 GB. Memory that the windows do not take goes to the
+file cache, which serves most misses of this repeated conversation, so the
+steps are small.
+
+Not tested: the M1 Pro, where both modes now read 128- to 255-token batches
+as full layers and mode 1 also those up to 1,023 tokens; a machine without
+any expert page in the file cache, for example after a restart, where a
+full-layer read is longer; contexts near 128K; MTP.
+
+### Coding-agent tasks with mode 1 and full-layer reads from 128 tokens
+
+The [five tasks](../benchmarks/README.md#coding-agent-tasks) with `lode`, 60
+protected slots and zero lookahead reads on 2026-12-24. Each row is one run
+of all five tasks on a new server. The runs went in this order: two with
+mode 2 before the change, then mode 1 now, mode 2 before, mode 1 now, mode 1
+before, mode 1 now, mode 2 now, and the final build 40 minutes after that.
+The rows of one setting are in that order. "Before" is `4937df6` with the
+[readout](#gpu-time-per-token-as-a-readout) and the temporary trace code of
+the next section, and the first two runs wrote those traces. "Now" is the
+first version of the change. It differs from the final build only at a
+prompt's second batch of 256 to 1,023 tokens in mode 1, and these tasks have
+none: the second batch of a request had 16 to 74 tokens. Swap stayed at zero.
+
+| Build and mode | Passed | Requests | Reading | Writing | Decode | GPU busy per token | Read wait per token | Reading per new token, requests of 256 to 1,023 tokens | Reading a request of up to 32 tokens |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| `4937df6`, mode 2 | 5 of 5 | 29 | 11,486 tokens in 93.6 s | 6,167 tokens in 440.0 s | 14.02 tok/s | 55.34 ms | 14.45 ms | 7.63 ms (15 requests) | 0.94 s (10 requests) |
+| `4937df6`, mode 2 | 5 of 5 | 27 | 11,374 tokens in 91.7 s | 5,353 tokens in 374.4 s | 14.30 tok/s | 55.48 ms | 12.94 ms | 7.63 ms (12 requests) | 0.88 s (7 requests) |
+| `4937df6`, mode 2 | 5 of 5 | 29 | 9,332 tokens in 80.0 s | 5,482 tokens in 382.3 s | 14.34 tok/s | 55.48 ms | 12.73 ms | 7.59 ms (13 requests) | 0.93 s (12 requests) |
+| `4937df6`, mode 1 | 5 of 5 | 32 | 12,564 tokens in 115.6 s | 7,215 tokens in 507.2 s | 14.23 tok/s | 55.30 ms | 13.47 ms | 9.82 ms (14 requests) | 0.87 s (12 requests) |
+| Now, mode 1 | 5 of 5 | 27 | 10,982 tokens in 83.1 s | 5,233 tokens in 360.4 s | 14.52 tok/s | 54.96 ms | 12.30 ms | 7.26 ms (13 requests) | 0.91 s (8 requests) |
+| Now, mode 1 | 5 of 5 | 29 | 10,462 tokens in 81.5 s | 5,862 tokens in 403.5 s | 14.53 tok/s | 55.02 ms | 12.27 ms | 7.05 ms (13 requests) | 0.86 s (11 requests) |
+| Now, mode 1 | 5 of 5 | 32 | 12,277 tokens in 97.5 s | 6,186 tokens in 429.6 s | 14.40 tok/s | 55.22 ms | 12.62 ms | 7.15 ms (15 requests) | 0.97 s (7 requests) |
+| Now, mode 2 | 5 of 5 | 26 | 9,690 tokens in 80.1 s | 5,134 tokens in 356.2 s | 14.41 tok/s | 55.54 ms | 12.29 ms | 7.96 ms (12 requests) | 0.87 s (9 requests) |
+| Final build, mode 1 | 5 of 5 | 33 | 11,876 tokens in 91.5 s | 7,428 tokens in 503.6 s | 14.75 tok/s | 55.04 ms | 11.14 ms | 7.09 ms (14 requests) | 0.86 s (12 requests) |
+
+- Reading. A request with 256 to 1,023 new tokens costs 7.05 to 7.26 ms per
+  new token in the four mode 1 runs with the change, against 9.82 ms in mode
+  1 before and 7.59 to 7.96 ms in mode 2 before and now. In mode 1 that is
+  27% less, 18 to 21 s of a run. The first request of a task reads 642 to 680
+  tokens in two batches: 4.5 to 6.0 s in mode 1 with the change, 6.2 to 7.7 s
+  in mode 1 before and 4.8 to 6.3 s in mode 2.
+- Decode. The nine runs lie between 14.02 and 14.75 tok/s. Mode 1 with the
+  change gave 14.40 to 14.75 tok/s and the three mode 2 runs before the
+  change 14.02 to 14.34, 1.6% apart in their medians. That is inside the
+  spread of single runs: the mode 1 run before the change gave 14.23 tok/s
+  and the mode 2 run after it 14.41. So the 11% that mode 1 gained on the
+  repeated [conversation](#reading-time-by-prompt-size-on-the-base-m1) does
+  not carry over to tasks that start a new conversation each.
+- All 45 tasks passed. The time of a run follows the tokens the model writes,
+  5,134 to 7,428 here, so compare the rates.
+
+Mode 1 is the setting for agent work on the base M1: it reads mid-size
+requests 7% faster than mode 2 in the medians (7.12 against 7.63 ms per new
+token) and decodes at least as fast.
+
+Not tested: 120 protected slots with these changes, MTP, the M1 Pro.
+
+### Expert cache policy against a perfect one
+
+This is
+[P8](reports/Qwen4%20coding%20performance%20next%20experiments.md#p8-replay-routing-traces-offline-against-a-belady-bound).
+A temporary build logged, for every generated token and layer, the eight
+selected experts, the experts that had to be read and the time of each read.
+A second one also logged the router's next 24 ranks, which the sort kernel
+already computes. Both traces are runs of the
+[five coding-agent tasks](../benchmarks/README.md#coding-agent-tasks) on
+2026-12-24 with mode 2 and 60 protected slots, which is 75 slots per layer.
+
+**The run.** In 6,138 generated tokens the server read 47.84 experts per
+token. 55% of the reads took more than 0.4 ms, with a median of 0.88 ms:
+26.5 reads per token from the SSD. The slowest read of each layer adds up to
+17.6 ms per token. The first 32 tokens after a prompt miss 72.0 experts per
+token and the later ones 45.5. The first and the last layer miss most, 2.5
+and 2.2 experts per token, and layers 19 and 20 least, 0.3 and 0.4.
+
+**Replay.** Misses per token when the same sequence of experts is replayed:
+
+| Policy | 75 slots per layer | 135 slots per layer |
+|---|---:|---:|
+| Live run | 47.84 | |
+| Demand LRFU, the present policy | 47.14 | 17.22 |
+| LRU | 50.49 | 17.93 |
+| Belady, which knows the future | 24.70 | 7.94 |
+
+The replay of the present policy is 1.5% below the live count. It does not
+model the ten windows that a prompt clears. A perfect policy would halve the
+misses at either size. The present policy is 7% better than LRU.
+
+**What the router's ranks say about the next tokens.** From the first 4,861
+tokens of the second trace:
+
+| Rank at this token | Not in the window | Used by the next token | Within 4 tokens | Within 16 | Within 64 |
+|---:|---:|---:|---:|---:|---:|
+| 9 | 30% | 7.6% | 16.7% | 34.0% | 59.5% |
+| 12 | 39% | 4.9% | 12.2% | 27.3% | 52.6% |
+| 16 | 48% | 3.4% | 9.2% | 22.2% | 46.6% |
+| 32 | 64% | 1.5% | 4.9% | 14.4% | 35.7% |
+
+The four columns on the right are for experts that are not in the window. An
+expert that the router almost selected is rarely selected next, so the ranks
+are a weak signal:
+
+- Counting ranks 9 to 16 as a tenth of a use in the policy gives 47.05 misses
+  per token against 47.66 on this trace, 1.3% fewer. Larger weights or more
+  ranks give more misses, up to 58.80.
+- Reading experts of ranks 9 and 10 ahead, one per layer and token into
+  three slots taken from the window, removes 1.3 of 47.7 misses per token
+  for 19.9 more reads. Four reads of ranks 9 to 16 into six slots remove 3.3
+  for 106 more reads. With the read costs measured
+  [above](#gpu-time-per-token-as-a-readout), about 0.35 ms of read wait for
+  a mean miss and 45 µs of GPU time for any read, every variant loses.
+
+**Other settings of the policy.** Misses per token on the first trace, at 75
+slots per layer unless stated:
+
+| Setting | Misses per token |
+|---|---|
+| Half-life of the score: 4, 8, 16, 32 (now), 64, 128 tokens | 49.91, 48.64, 47.23, 47.14, 48.94, 51.81 |
+| Recent slots: 9, 11 (now), 16, 24, 40 | 47.22, 47.14, 46.95, 46.69, 46.58 |
+| One pool of 3,000 slots for all layers, LRU and Belady | 48.38 and 22.05, against 50.49 and 24.70 per layer |
+| LRU with slots per layer fitted to its misses, same 3.55 GB | 47.80 against 51.11 with 75 everywhere, in a simulator that may evict an expert of the current token |
+| LRU with 60, 90, 105, 120, 135, 150, 180 slots in every layer | 66.3, 39.5, 30.4, 23.5, 18.1, 13.6, 7.2 in the same simulator, for 2.84 to 8.51 GB |
+
+The fitted sizes run from 142 slots for layer 0 to 43 for layer 19 and
+remove 6.5% of the misses. A shared pool removes 4% for LRU.
+
+**Decision.** The report proposed policy work only if an exact policy at 60
+protected slots removes half of the difference in misses between 60 and 120
+slots, which means 32.2 misses per token or fewer here. Belady shows that the
+room is there, and nothing that can be computed without the future came
+closer than 44.4. No policy work is recommended. Capacity is what counts: 135
+slots per layer miss 17.2 experts per token.
 
 ## M1 Pro follow-up measurements and next experiments
 
