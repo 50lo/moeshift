@@ -651,6 +651,7 @@ struct server_metrics {
 //
 
 struct server_context_impl {
+    std::function<void(bool)> inference_activity;
     friend struct server_context;
 
 public:
@@ -2540,22 +2541,16 @@ private:
     }
 
     void update_slots() {
-        // check if all slots are idle
-        {
-            bool all_idle = true;
+        const bool active = std::any_of(slots.begin(), slots.end(), [](const auto & slot) {
+            return slot.is_processing();
+        });
+        if (inference_activity) {
+            inference_activity(active);
+        }
+        if (!active) {
+            SRV_INF("%s", "all slots are idle\n");
 
-            for (auto & slot : slots) {
-                if (slot.is_processing()) {
-                    all_idle = false;
-                    break;
-                }
-            }
-
-            if (all_idle) {
-                SRV_INF("%s", "all slots are idle\n");
-
-                return;
-            }
+            return;
         }
 
         {
@@ -3751,10 +3746,17 @@ bool server_context::load_model(common_params & params) {
 void server_context::start_loop() {
     auto & params = impl->params_base;
     impl->queue_tasks.start_loop(params.sleep_idle_seconds * 1000);
+    if (impl->inference_activity) {
+        impl->inference_activity(false);
+    }
 }
 
 void server_context::terminate() {
     impl->queue_tasks.terminate();
+}
+
+void server_context::on_inference_activity(std::function<void(bool)> callback) {
+    impl->inference_activity = std::move(callback);
 }
 
 llama_context * server_context::get_llama_context() const {

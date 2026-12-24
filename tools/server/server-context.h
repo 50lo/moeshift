@@ -66,6 +66,9 @@ struct server_context {
     // terminate main loop (will unblock start_loop)
     void terminate();
 
+    // Observe active slots from the inference thread. Set before starting the loop.
+    void on_inference_activity(std::function<void(bool)> callback);
+
     // get the underlaying llama_context, can return nullptr if sleeping
     // not thread-safe, should only be used from the main thread
     llama_context * get_llama_context() const;
