@@ -30,8 +30,13 @@ constexpr float handoff_celsius = 85;
 constexpr auto step_up_delay = 5s;
 constexpr auto initial_spin_up_timeout = 20s;
 constexpr auto spin_up_timeout = 10s;
-// The worker beats once per batch. A 3,072-token prefill batch takes about
-// 16 s on the base M1, and longer late in a 128K prompt.
+// The heartbeat timeout only catches a worker that hangs with its socket
+// open; a crash or exit closes the socket and ends the boost at once. The
+// worker beats once per batch, and a 3,072-token prefill batch takes about
+// 16 s on the base M1, longer late in a 128K prompt, so 15 s ended boosts in
+// the middle of prefill. A hung worker now keeps the fan at the boosted
+// speed, never below automatic, for up to 60 s while the temperature checks
+// continue.
 constexpr auto heartbeat_timeout = 60s;
 constexpr auto idle_hold = 30s;
 constexpr auto idle_timeout = 4min;
@@ -321,6 +326,10 @@ worker_event read_worker_event(int peer, int wait_ms) {
     return data[n - 1] == 'B' ? worker_event::active : worker_event::idle;
 }
 
+// A boost has no time limit. The worker asks only once per stretch of
+// inference, so a five-minute limit left the rest of a long prompt (a 128K
+// prompt takes about 13 minutes on the base M1) at the automatic speed.
+// Every check below stays in force for the whole boost.
 const char * hold_boost(const fan_boost_smc & smc, int peer) {
     const auto started = continuous_time();
     auto deadline = started + heartbeat_timeout;
