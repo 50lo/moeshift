@@ -9,10 +9,10 @@ a tenfold increase in generation speed.
 
 ## Recommended next work
 
-Updated on 2026-12-24. The code is `4937df6` with the changes of
+Updated on 2026-12-24. The code is `e54c0c0`: `4937df6` with the changes of
 ["GPU time per token as a readout"](#gpu-time-per-token-as-a-readout) and
-["Reading time by prompt size on the base M1"](#reading-time-by-prompt-size-on-the-base-m1),
-which are not committed. "Base M1" is the 16 GB Mac mini and "M1 Pro" the
+["Reading time by prompt size on the base M1"](#reading-time-by-prompt-size-on-the-base-m1).
+"Base M1" is the 16 GB Mac mini and "M1 Pro" the
 32 GB M1 Pro. P, E and A numbers name work items in the
 [experiments report](reports/Qwen4%20coding%20performance%20next%20experiments.md),
 which describes each of them in full. Sizes are estimates unless marked
