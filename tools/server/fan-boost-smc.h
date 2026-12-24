@@ -117,12 +117,14 @@ public:
     bool write_mode(const char * key, uint8_t value) const { return transfer(key, "ui8 ", value, true); }
     bool write_target(const char * key, float value) const { return transfer(key, "flt ", value, true); }
 
-    // A reading below coldest or above 120 C means a failed sensor.
-    std::optional<float> hottest(const char (*keys)[5], size_t count, float coldest) const {
+    // A reading below coldest or above 120 C means a failed sensor, and so
+    // does one that accept(key, value) rejects.
+    template<typename Accept>
+    std::optional<float> hottest(const char (*keys)[5], size_t count, float coldest, Accept && accept) const {
         float hottest = 0;
         for (size_t i = 0; i < count; ++i) {
             const auto value = number(keys[i]);
-            if (!value || *value < coldest || *value > 120) {
+            if (!value || *value < coldest || *value > 120 || !accept(keys[i], *value)) {
                 return std::nullopt;
             }
             hottest = std::max(hottest, *value);

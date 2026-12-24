@@ -24,9 +24,9 @@ class fan_boost_die_sensors {
     static constexpr int64_t temperature_event = 15;
     IOHIDEventSystemClientRef client = nullptr;
 
-    static bool die_sensor(IOHIDServiceClientRef service) {
+    static bool die_sensor(IOHIDServiceClientRef service, char (&name)[32]) {
         const auto product = IOHIDServiceClientCopyProperty(service, CFSTR("Product"));
-        char name[32]{};
+        name[0] = 0;
         const bool named = product && CFGetTypeID(product) == CFStringGetTypeID() &&
             CFStringGetCString(static_cast<CFStringRef>(product), name, sizeof(name), kCFStringEncodingUTF8);
         if (product) {
@@ -70,8 +70,10 @@ public:
     fan_boost_die_sensors(const fan_boost_die_sensors &) = delete;
     fan_boost_die_sensors & operator=(const fan_boost_die_sensors &) = delete;
 
-    // Requires exactly the expected number of PMU die sensors, each in range.
-    std::optional<float> hottest(size_t expected, float coldest) const {
+    // Requires exactly the expected number of PMU die sensors, each in range
+    // and accepted by accept(name, value).
+    template<typename Accept>
+    std::optional<float> hottest(size_t expected, float coldest, Accept && accept) const {
         const auto services = client ? IOHIDEventSystemClientCopyServices(client) : nullptr;
         if (!services) {
             return std::nullopt;
@@ -81,7 +83,8 @@ public:
         bool valid = true;
         for (CFIndex i = 0; valid && i < CFArrayGetCount(services); ++i) {
             const auto service = static_cast<IOHIDServiceClientRef>(const_cast<void *>(CFArrayGetValueAtIndex(services, i)));
-            if (!die_sensor(service)) {
+            char name[32];
+            if (!die_sensor(service, name)) {
                 continue;
             }
             const auto event = IOHIDServiceClientCopyEvent(service, temperature_event, 0, 0);
@@ -89,7 +92,7 @@ public:
             if (event) {
                 CFRelease(event);
             }
-            valid = std::isfinite(value) && value >= coldest && value <= 120;
+            valid = std::isfinite(value) && value >= coldest && value <= 120 && accept(name, static_cast<float>(value));
             hottest = std::max(hottest, static_cast<float>(value));
             ++count;
         }
