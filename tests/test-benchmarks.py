@@ -246,6 +246,18 @@ class BenchmarkTest(unittest.TestCase):
                 first = json.loads((ROOT / 'benchmarks/long.json').read_text())['messages'][0]['content']
                 self.assertEqual(requests[2]['messages'][-1]['content'],
                                  'Check this excerpt against your checklist:\n\n' + first[:6000])
+        # Paste sizes are used in turn: the pastes are the second and the fifth follow-up.
+        self.events.unlink()
+        self.output.unlink()
+        result = subprocess.run(command[:-4] + ['--follow-ups', '5', '--follow-up-tokens', '512', '--paste-chars', '300,1200'],
+                                capture_output=True, text=True, timeout=20)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        requests = [e['request'] for e in self.read_events() if 'request' in e]
+        self.assertEqual([len(r['messages'][-1]['content']) for r in requests[1:]],
+                         [len(first[:n]) + 44 if n else size for n, size in ((0, 52), (300, 0), (0, 39), (0, 52), (1200, 0))])
+        result = subprocess.run(command + ['--paste-chars', '300,0'], capture_output=True, text=True, timeout=20)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('--paste-chars', result.stderr)
 
     def test_sequence_medians_and_privacy(self):
         result = self.run_benchmark()

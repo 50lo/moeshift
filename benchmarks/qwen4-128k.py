@@ -56,7 +56,7 @@ def benchmark(args):
     payload['model'] = model
     payload['max_tokens'] = args.max_tokens
     message = payload['messages'][0]
-    excerpt = message['content'][:6000]
+    source = message['content']
     message['content'] = '\n\n'.join([message['content']] * args.copies)
     if args.follow_ups:
         # A later turn resumes from a checkpoint, which the server only takes with caching on.
@@ -99,11 +99,15 @@ def benchmark(args):
             wall = time.monotonic() - started
             turns = []
             payload['max_tokens'] = args.follow_up_tokens
+            pastes = 0
             for index in range(args.follow_ups):
                 previous = (turns[-1] if turns else result)['choices'][0]['message']['content']
+                template = FOLLOW_UPS[index % len(FOLLOW_UPS)]
+                excerpt = source[:args.paste_chars[pastes % len(args.paste_chars)]]
+                pastes += '{excerpt}' in template
                 payload['messages'] += [
                     {'role': 'assistant', 'content': previous},
-                    {'role': 'user', 'content': FOLLOW_UPS[index % len(FOLLOW_UPS)].format(excerpt=excerpt)}]
+                    {'role': 'user', 'content': template.format(excerpt=excerpt)}]
                 turns.append(request(args.port, '/v1/chat/completions', json.dumps(payload), timeout=2800))
             after = processes(router)
             swap = command('sysctl', '-n', 'vm.swapusage')
@@ -160,11 +164,20 @@ def main():
                         help='Continue the conversation for this many turns with prompt caching on (default: 0)')
     parser.add_argument('--follow-up-tokens', type=int, default=128,
                         help='Require this many generated tokens in each follow-up (default: 128)')
+    parser.add_argument('--paste-chars', default='6000',
+                        help='Characters of the long prompt in the pasted follow-up; '
+                             'the values of a comma-separated list are used in turn (default: 6000)')
     args = parser.parse_args()
+    try:
+        args.paste_chars = [int(value) for value in args.paste_chars.split(',')]
+    except ValueError:
+        args.paste_chars = [0]
     if sys.platform != 'darwin' or (args.port is not None and not 1 <= args.port <= 65535):
         parser.error('Requires macOS and a port in 1..65535')
     if args.copies < 1 or args.max_tokens < 1 or args.follow_ups < 0 or args.follow_up_tokens < 1:
         parser.error('--copies, --max-tokens and --follow-up-tokens must be positive and --follow-ups nonnegative')
+    if min(args.paste_chars) < 1:
+        parser.error('--paste-chars takes positive numbers separated by commas')
     if args.prompt_tokens is None and args.copies == COPIES:
         args.prompt_tokens = PROMPT_TOKENS
 

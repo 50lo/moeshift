@@ -163,6 +163,12 @@ so compare its timings only with other `--follow-ups` runs. The runner fails
 unless every later turn reused a cached prefix and generated the requested
 number of tokens.
 
+`--paste-chars` sets the length of the paste in characters. A
+comma-separated list gives one value per paste, used in turn, which measures
+the reading time by prompt size on one worker: `300,600,1300,2400,5200` adds
+71, 128, 250, 445 and 932 prompt tokens. With `--follow-ups 30` every size
+comes twice. The `prompt_n` and `prompt_ms` of each turn are in the report.
+
 ```sh
 python3 benchmarks/qwen4-128k.py --binary ./build/bin/lode-server \
   --config /path/to/config.json --copies 1 --max-tokens 256 --follow-ups 5 \
