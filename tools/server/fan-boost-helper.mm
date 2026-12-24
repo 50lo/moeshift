@@ -30,9 +30,10 @@ constexpr float handoff_celsius = 85;
 constexpr auto step_up_delay = 5s;
 constexpr auto initial_spin_up_timeout = 20s;
 constexpr auto spin_up_timeout = 10s;
-constexpr auto heartbeat_timeout = 15s;
+// The worker beats once per batch. A 3,072-token prefill batch takes about
+// 16 s on the base M1, and longer late in a 128K prompt.
+constexpr auto heartbeat_timeout = 60s;
 constexpr auto idle_hold = 30s;
-constexpr auto maximum_boost = 5min;
 constexpr auto idle_timeout = 4min;
 volatile std::sig_atomic_t stopping = 0;
 
@@ -338,9 +339,6 @@ const char * hold_boost(const fan_boost_smc & smc, int peer) {
         }
         if (event == worker_event::disconnected) {
             return "worker disconnected";
-        }
-        if (now - started >= maximum_boost) {
-            return "time limit";
         }
         if (now >= deadline) {
             return idle ? "idle hold expired" : "heartbeat expired";

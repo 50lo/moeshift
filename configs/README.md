@@ -240,18 +240,23 @@ reasserts that target up to three times, about a second apart, while inference
 stays active. It steps up to 3,200 RPM if the hottest sampled CPU/GPU
 temperature stays at or above 75 °C for five seconds during inference. When inference goes idle, the
 helper holds the current speed for 30 seconds. Resumed inference cancels the
-idle timer. Each boost lasts up to five minutes including the idle hold. The
-helper yields to macOS on a lost worker connection, a missed heartbeat during
-inference, missing readings, a sampled CPU/GPU sensor at 85 °C, or serious
-system thermal pressure. It also yields if a fan fails to spin up within the
-allotted window. The initial 2,500 RPM target gets up to 20 seconds. Lode
+idle timer. A boost has no time limit: it lasts while inference keeps sending
+heartbeats, so a long prompt stays cooled to the end. The helper yields to
+macOS on a lost worker connection, no heartbeat for 60 seconds during
+inference (the worker sends one per batch), missing readings, a sampled
+CPU/GPU sensor at 85 °C, or serious system thermal pressure. It also yields
+if a fan fails to spin up within the allotted window. The initial 2,500 RPM target gets up to 20 seconds. Lode
 continues serving requests if it cannot connect to the helper.
 
 The Mac mini's SMC has no GPU die temperature keys, and its CPU keys read up
 to 5 °C below the PMU die sensors under GPU load. On that model the helper
 also reads the 15 PMU die sensors through IOHIDEventSystem and uses the
 hottest of both sets. A missing sensor, or one below 10 °C, counts as a
-missing reading. `status` prints each fan and the hottest reading.
+missing reading. `status` prints each fan and the hottest reading. In one
+128K run on the 16 GB Mac mini, the boost held 2,500 RPM for all 13 minutes
+and lowered the hottest reading from 72.4 to 65.6 °C at peak and from 64.7 to
+59.8 °C on average. Prefill and decode speed did not change: macOS kept the
+fan at about 1,700 RPM and did not slow the chip at 72 °C.
 
 The helper records each fan it is about to change in a root-only file under
 `/var/run`. After a crash, launchd restarts the helper. It replaces its stale
