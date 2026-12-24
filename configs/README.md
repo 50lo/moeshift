@@ -204,6 +204,7 @@ The policy scores actual router demand with a 32-step half-life.
 | `env.LLAMA_MOE_PREFILL_PIPELINE` | `0` disables pipelining, `1` overlaps prefill reads with computation (default), `2` enables [cached reads for packed Qwen4](#repeated-coding-requests-on-a-32-gb-mac). |
 | `env.LLAMA_GPU_KEEPALIVE` | `1`; keep the GPU active while the worker exists; `0` disables it |
 | `env.LLAMA_MOE_QUIET` | `1` suppress expert diagnostics; `0` enables them. |
+| `env.LLAMA_GPU_TIME` | Unset or `0`: off. `1` logs the [GPU time of every decode pass](../benchmarks/README.md#gpu-time-per-token) for comparing builds. It changes no result. |
 
 Use the argument names as CLI overrides (`--ctx-size`, `--threads`, etc.).
 `--no-mmap true/false` overrides its JSON boolean. Cache overrides are

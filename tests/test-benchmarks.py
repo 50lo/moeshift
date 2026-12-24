@@ -304,6 +304,31 @@ class BenchmarkTest(unittest.TestCase):
                 self.assertEqual(run['timings']['predicted_n'], 64)
                 self.assertEqual(run['finish_reason'], 'stop')
 
+    def test_gpu_time_summary(self):
+        line = '[lode-server] gpu-time: rows={} buffers=42 busy={:.3f} idle={:.3f} read={:.3f} ms\n'
+        end = '0.05.711.938 I [lode-server] slot print_timing: id  0 | task 0 |       total time =    2584.53 ms /    42 tokens\n'
+        log = self.directory / 'server.log'
+        # Two requests. The second starts with a slow pass and holds a three-row verification pass.
+        log.write_text(line.format(1, 50, 10, 8) + line.format(1, 54, 14, 12) + end + end +
+                       line.format(1, 90, 40, 39) + line.format(3, 120, 30, 29) +
+                       line.format(1, 56, 12, 10) + line.format(1, 58, 16, 14) + end)
+        command = [sys.executable, str(ROOT / 'benchmarks/gpu-time.py'), str(log)]
+        result = subprocess.run(command, capture_output=True, text=True, timeout=20)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        rows = [' '.join(row.split()) for row in result.stdout.splitlines()]
+        self.assertEqual(rows, [
+            'request 1: 2 passes busy 52.000 ms (standard error 2.000) idle 12.000 ms of which read 10.000 ms',
+            'request 3: 3 passes busy 68.000 ms (standard error 11.015) idle 22.667 ms of which read 21.000 ms',
+            'all requests: 5 passes busy 61.600 ms (standard error 7.222) idle 18.400 ms of which read 16.600 ms'])
+        result = subprocess.run(command + ['--skip', '1'], capture_output=True, text=True, timeout=20)
+        self.assertIn('request 3: 2 passes busy 57.000 ms', ' '.join(result.stdout.split()))
+        result = subprocess.run(command + ['--rows', '3'], capture_output=True, text=True, timeout=20)
+        self.assertIn('all requests: 1 passes busy 120.000 ms', ' '.join(result.stdout.split()))
+        log.write_text(end)
+        result = subprocess.run(command, capture_output=True, text=True, timeout=20)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('LLAMA_GPU_TIME', result.stderr)
+
     def test_early_server_exit_fails_without_report(self):
         self.config.write_text(json.dumps({'events': str(self.events), 'mode': 'exit'}))
         result = self.run_benchmark()

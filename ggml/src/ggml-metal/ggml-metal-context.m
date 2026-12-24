@@ -59,6 +59,10 @@ struct ggml_metal {
     uint64_t router_value;
     int decode_rows;
 
+    // LLAMA_GPU_TIME: log the GPU time of every decode pass
+    bool gpu_time;
+    int  gpu_time_first; // first command buffer of the pass in cmd_bufs_ext, -1 outside a pass
+
     // command buffer state
     int n_cb;           // number of extra threads used to submit the command buffers
     int n_nodes_0;      // number of nodes submitted by the main thread
@@ -157,6 +161,12 @@ ggml_metal_t ggml_metal_init(ggml_metal_device_t dev) {
 
     if (getenv("GGML_METAL_GRAPH_OPTIMIZE_DISABLE") != NULL) {
         res->use_graph_optimize = false;
+    }
+
+    {
+        const char * val = getenv("LLAMA_GPU_TIME");
+        res->gpu_time = val && atoi(val) > 0;
+        res->gpu_time_first = -1;
     }
 
     memset(res->fuse_cnt, 0, sizeof(res->fuse_cnt));
@@ -272,6 +282,29 @@ void ggml_metal_synchronize(ggml_metal_t ctx) {
                 return;
             }
         }
+    }
+
+    // The command buffers of a decode pass run one after another. Busy is the
+    // time inside them and idle the time between them. Read is the part of
+    // idle in front of a buffer that waits for an expert read.
+    if (ctx->gpu_time_first >= 0) {
+        double last = 0, busy = 0, idle = 0, read = 0;
+        int n = 0;
+        for (size_t i = ctx->gpu_time_first; i < ctx->cmd_bufs_ext.count; ++i) {
+            id<MTLCommandBuffer> cmd_buf = ctx->cmd_bufs_ext[i];
+            const double start = cmd_buf.GPUStartTime, end = cmd_buf.GPUEndTime;
+            if (cmd_buf.status != MTLCommandBufferStatusCompleted || end < start) continue;
+            if (n++ && start > last) {
+                idle += start - last;
+                if (cmd_buf.label) read += start - last;
+            }
+            busy += end - start;
+            last = MAX(last, end);
+        }
+        // The worker shows library log lines only above its verbosity threshold.
+        fprintf(stderr, "[lode-server] gpu-time: rows=%d buffers=%d busy=%.3f idle=%.3f read=%.3f ms\n",
+                ctx->decode_rows, n, busy*1e3, idle*1e3, read*1e3);
+        ctx->gpu_time_first = -1;
     }
 
     // release any completed extra command buffers
@@ -501,6 +534,7 @@ static id<MTLCommandBuffer> encode_range(ggml_metal_t ctx, struct ggml_cgraph * 
         uint64_t value = 0;
         void * ticket = les_io_lookup(gf->nodes[missing]->src[0]->data, &value);
         if (ticket) les_io_encode_wait(ticket, value + ahead, cmd);
+        if (ticket && ctx->gpu_time) cmd.label = @"read";
     }
     encode_ops(ctx, gf, first, end, cmd, QWEN4_ROUTER_BYTES, resident);
     return cmd;
@@ -511,6 +545,7 @@ static id<MTLCommandBuffer> encode_range(ggml_metal_t ctx, struct ggml_cgraph * 
 static enum ggml_status decode_layers(ggml_metal_t ctx, struct ggml_cgraph * gf, int map) {
     @autoreleasepool {
         ctx->decode_rows = gf->nodes[map]->ne[1];
+        if (ctx->gpu_time) ctx->gpu_time_first = (int) ctx->cmd_bufs_ext.count;
         if (!ctx->router) {
             id<MTLDevice> device = ggml_metal_device_get_obj(ctx->dev);
             ctx->router = [device newBufferWithLength:3*QWEN4_ROUTER_BYTES + QWEN4_ZERO_BYTES options:MTLResourceStorageModeShared];

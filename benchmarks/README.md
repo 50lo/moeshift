@@ -169,6 +169,42 @@ python3 benchmarks/qwen4-128k.py --binary ./build/bin/lode-server \
   --output benchmarks/results/qwen4-turns-<machine>-<commit>.json
 ```
 
+## GPU time per token
+
+Decode rates of one build differ by about 1% between runs of a series and by
+up to 6% over a day, more than most kernel changes are worth. The GPU's own
+clock is steadier. Set `env.LLAMA_GPU_TIME` to `1` in the model configuration
+and the worker logs one line per decode pass, which is one generated token
+without MTP:
+
+```text
+[lode-server] gpu-time: rows=1 buffers=42 busy=54.151 idle=15.912 read=15.395 ms
+```
+
+`busy` is the time inside the command buffers of the pass, from Metal's
+`GPUStartTime` and `GPUEndTime`. `idle` is the time between them, and `read`
+is the part of it in front of a buffer that waits for an expert read. The
+time between two passes (sampling and the next graph) is in neither. The
+switch adds one log line per token and changes no result.
+
+`gpu-time.py` prints the means per request of a server log, for example the
+one `qwen4-128k.py --server-log` writes. `--skip N` leaves out the first N
+passes of each request, while the decode windows fill.
+
+```sh
+python3 benchmarks/gpu-time.py build/bench/server.log --skip 100
+```
+
+To compare two builds, send both the same requests at temperature zero and
+check that the reply hashes match, so both ran the same kernels on the same
+experts. Compare `busy` for a change to a kernel and `read` for a change to
+expert caching or reads. Alternate the builds (A, B, A, B) and compare medians,
+because `read` depends on how much of the expert files macOS holds in its file
+cache. That cache outlives the server: a server in pipeline mode 1 starts with
+the expert pages the run before it left, and one in mode 2 replaces them at
+its first full-layer prompt batch. On a 16 GB M1, the mean `busy` of two
+requests of one build with 250 tokens each agrees within about 0.1 ms.
+
 ## Coding agent tasks
 
 `agent-tasks.py` gives a coding agent five small Python tasks and records which
