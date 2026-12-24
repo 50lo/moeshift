@@ -117,12 +117,12 @@ public:
     bool write_mode(const char * key, uint8_t value) const { return transfer(key, "ui8 ", value, true); }
     bool write_target(const char * key, float value) const { return transfer(key, "flt ", value, true); }
 
-    template<size_t N>
-    std::optional<float> hottest(const char (&keys)[N][5]) const {
+    // A reading below coldest or above 120 C means a failed sensor.
+    std::optional<float> hottest(const char (*keys)[5], size_t count, float coldest) const {
         float hottest = 0;
-        for (const auto & key : keys) {
-            const auto value = number(key);
-            if (!value || *value < 0 || *value > 120) {
+        for (size_t i = 0; i < count; ++i) {
+            const auto value = number(keys[i]);
+            if (!value || *value < coldest || *value > 120) {
                 return std::nullopt;
             }
             hottest = std::max(hottest, *value);
@@ -130,6 +130,3 @@ public:
         return hottest;
     }
 };
-
-inline constexpr char fan_boost_cpu_sensors[][5] = {"Tp02", "Tp06", "Tp0A", "Tp0E", "Tp0I", "Tp0M", "Tp0Q", "Tp0U"};
-inline constexpr char fan_boost_gpu_sensors[][5] = {"Tg04", "Tg05", "Tg0C", "Tg0D"};

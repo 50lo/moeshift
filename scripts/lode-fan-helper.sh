@@ -85,7 +85,7 @@ if [ "$action" = uninstall ]; then
         was_loaded=true
     fi
     # A forced stop can leave modes pending. Reuse startup recovery under the
-    # helper lock, then verify both fans before deleting the installed files.
+    # helper lock, then verify every fan before deleting the installed files.
     if ! "$helper" --restore; then
         if [ "$was_loaded" = true ]; then
             launchctl bootstrap system "$plist" || true

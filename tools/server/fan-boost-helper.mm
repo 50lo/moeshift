@@ -1,5 +1,6 @@
 #import <Foundation/Foundation.h>
 
+#include "fan-boost-hid.h"
 #include "fan-boost-smc.h"
 #include "fan-boost-socket.h"
 
@@ -43,10 +44,41 @@ struct fan_keys {
     const char * maximum;
     const char * recovery_marker;
 };
-constexpr fan_keys fans[] = {
+constexpr fan_keys fan_table[] = {
     {"F0Md", "F0Tg", "F0Ac", "F0Mn", "F0Mx", "/var/run/lode-fan-boost.fan0"},
     {"F1Md", "F1Tg", "F1Ac", "F1Mn", "F1Mx", "/var/run/lode-fan-boost.fan1"},
 };
+
+struct model_profile {
+    const char * model;
+    size_t fans;                // the first entries of fan_table
+    const char (*sensors)[5];   // SMC die temperatures
+    size_t sensor_count;
+    float coldest_celsius;      // a lower reading means a failed sensor
+    size_t die_sensors;         // HID PMU die sensors that must be present, or 0
+};
+constexpr char macbook_pro_sensors[][5] = {
+    "Tp02", "Tp06", "Tp0A", "Tp0E", "Tp0I", "Tp0M", "Tp0Q", "Tp0U", // CPU
+    "Tg04", "Tg05", "Tg0C", "Tg0D",                                 // GPU
+};
+// Base M1 keys that track CPU and GPU load. Its SMC has no GPU die keys, so
+// the PMU die sensors are required as well.
+constexpr char mac_mini_sensors[][5] = {
+    "Tp2x", "Tp3x", "Tp4x", "Tp5x", "Tp7x", "Tp8x", "Tp9x",
+    "Tc0x", "Tc7x", "Tc8x", "Tc9x", "Tcax", "Te0x", "Te3x",
+};
+constexpr model_profile profiles[] = {
+    {"MacBookPro18,1", 2, macbook_pro_sensors, std::size(macbook_pro_sensors), 0, 0},
+    {"Macmini9,1", 1, mac_mini_sensors, std::size(mac_mini_sensors), 10, 15},
+};
+const model_profile * profile = nullptr; // set once in main before any SMC access
+
+struct {
+    const fan_keys * begin() const { return fan_table; }
+    const fan_keys * end() const { return fan_table + profile->fans; }
+    size_t size() const { return profile->fans; }
+    const fan_keys & operator[](size_t i) const { return fan_table[i]; }
+} constexpr fans;
 constexpr char lock_path[] = "/var/run/lode-fan-boost.lock";
 
 // This clock advances in sleep, so a queued heartbeat cannot revive a lease
@@ -79,14 +111,23 @@ bool install_stop_handlers() {
     return sigprocmask(SIG_UNBLOCK, &signals, nullptr) == 0;
 }
 
+std::optional<float> hottest_temperature(const fan_boost_smc & smc) {
+    auto hottest = smc.hottest(profile->sensors, profile->sensor_count, profile->coldest_celsius);
+    if (hottest && profile->die_sensors) {
+        static const fan_boost_die_sensors die;
+        const auto value = die.hottest(profile->die_sensors, profile->coldest_celsius);
+        hottest = value ? std::optional<float>(std::max(*hottest, *value)) : std::nullopt;
+    }
+    return hottest;
+}
+
 std::optional<float> temperature_with_headroom(const fan_boost_smc & smc) {
-    const auto cpu = smc.hottest(fan_boost_cpu_sensors);
-    const auto gpu = smc.hottest(fan_boost_gpu_sensors);
-    if (!cpu || !gpu || *cpu >= handoff_celsius || *gpu >= handoff_celsius ||
+    const auto hottest = hottest_temperature(smc);
+    if (!hottest || *hottest >= handoff_celsius ||
             NSProcessInfo.processInfo.thermalState >= NSProcessInfoThermalStateSerious) {
         return std::nullopt;
     }
-    return std::max(*cpu, *gpu);
+    return hottest;
 }
 
 bool automatic_mode(std::optional<uint8_t> mode) {
@@ -105,6 +146,12 @@ int print_fan_status(const fan_boost_smc & smc) {
             automatic_mode(mode) ? "automatic" : *mode == 1 ? "manual" : "unknown",
             static_cast<unsigned>(*mode), *actual);
     }
+    const auto hottest = hottest_temperature(smc);
+    if (!hottest) {
+        std::fputs("fan boost: could not read every temperature sensor\n", stderr);
+        return 1;
+    }
+    std::printf("Hottest sensor: %.1f C\n", *hottest);
     return 0;
 }
 
@@ -139,7 +186,7 @@ bool mark_for_recovery(const fan_keys & fan) {
 }
 
 bool restore_automatic(const fan_boost_smc & smc, const char * reason) {
-    bool pending[std::size(fans)]{};
+    bool pending[std::size(fan_table)]{};
     bool any_pending = false;
     for (size_t i = 0; i < std::size(fans); ++i) {
         struct stat info{};
@@ -348,13 +395,20 @@ const char * hold_boost(const fan_boost_smc & smc, int peer) {
             // A thermal step-up starts a fresh spin-up window at the new target.
             const auto spin_up = rpm == initial_rpm ? initial_spin_up_timeout : spin_up_timeout;
             if (now - target_since >= spin_up) {
-                const auto left = smc.number(fans[0].actual);
-                const auto right = smc.number(fans[1].actual);
-                if (!left || !right || *left < rpm - 350 || *right < rpm - 350) {
-                    return "fan speed did not rise";
+                float actual[std::size(fan_table)]{};
+                for (size_t i = 0; i < std::size(fans); ++i) {
+                    const auto value = smc.number(fans[i].actual);
+                    if (!value || *value < rpm - 350) {
+                        return "fan speed did not rise";
+                    }
+                    actual[i] = *value;
                 }
                 if (!verified) {
-                    std::fprintf(stderr, "fan boost verified at %.0f and %.0f RPM\n", *left, *right);
+                    std::fputs("fan boost verified at", stderr);
+                    for (size_t i = 0; i < std::size(fans); ++i) {
+                        std::fprintf(stderr, "%s %.0f", i ? " and" : "", actual[i]);
+                    }
+                    std::fputs(" RPM\n", stderr);
                 }
                 verified = true;
             }
@@ -404,9 +458,15 @@ int main(int argc, char ** argv) {
         char model[32]{};
         size_t size = sizeof(model);
         fan_boost_smc smc;
-        if (sysctlbyname("hw.model", model, &size, nullptr, 0) != 0 || std::strcmp(model, "MacBookPro18,1") ||
-                smc.byte("FNum") != std::size(fans) || !smc.diagnostic_key_absent()) {
-            std::fputs("fan boost supports the MacBookPro18,1 direct fan controls only\n", stderr);
+        if (sysctlbyname("hw.model", model, &size, nullptr, 0) == 0) {
+            for (const auto & candidate : profiles) {
+                if (std::strcmp(model, candidate.model) == 0) {
+                    profile = &candidate;
+                }
+            }
+        }
+        if (!profile || smc.byte("FNum") != profile->fans || !smc.diagnostic_key_absent()) {
+            std::fputs("fan boost supports the MacBookPro18,1 and Macmini9,1 direct fan controls only\n", stderr);
             return 1;
         }
         if (status) {
@@ -440,11 +500,11 @@ int main(int argc, char ** argv) {
         if (restore) {
             for (const auto & fan : fans) {
                 if (!automatic_mode(smc.byte(fan.mode))) {
-                    std::fputs("fan boost: could not verify both fans in automatic mode\n", stderr);
+                    std::fputs("fan boost: could not verify every fan in automatic mode\n", stderr);
                     return 1;
                 }
             }
-            std::puts("Both fans in automatic mode.");
+            std::puts("All fans in automatic mode.");
             return 0;
         }
         const int listener = socket(AF_UNIX, SOCK_STREAM, 0);

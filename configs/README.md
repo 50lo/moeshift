@@ -185,7 +185,7 @@ The policy scores actual router demand with a 32-step half-life.
 | Setting | Default and purpose |
 |---|---|
 | `host`, `port` | `127.0.0.1`, `8080`. `host` is a localhost address, or `0.0.0.0` (IPv4) or `::` to [listen on all interfaces](#serve-other-machines) |
-| `fan_boost` | `false`. Enables the [experimental fan boost](#experimental-fan-boost) on the MacBookPro18,1 when the local helper is running. |
+| `fan_boost` | `false`. Enables the [experimental fan boost](#experimental-fan-boost) on the MacBookPro18,1 or Macmini9,1 when the local helper is running. |
 | `timeout` | `2400` seconds in the bundled Qwen4 config, `600` when omitted; HTTP read/write timeout for the public server, proxy and worker. Integer in `1..2147483`. Increase it for slow prompt processing or long non-streaming responses. |
 | `args.model`, `args.moe-experts` | First GGUF shard (required); matching expert directory/manifest for SSD profiles |
 | `args.mmproj` | Optional path to the matching GGUF vision projector for image input in chat |
@@ -220,9 +220,10 @@ An invalid user configuration can be reconfigured interactively. Lode reports th
 
 ## Experimental fan boost
 
-This source-build prototype supports `MacBookPro18,1` (M1 Pro) with direct
-AppleSMC fan control. From the checkout, build the helper and install it as a
-launchd service from the macOS account that runs `lode-server`:
+This source-build prototype supports `MacBookPro18,1` (M1 Pro, two fans) and
+`Macmini9,1` (M1, one fan) with direct AppleSMC fan control. From the
+checkout, build the helper and install it as a launchd service from the macOS
+account that runs `lode-server`:
 
 ```sh
 cmake --build build --target lode-fan-helper
@@ -234,7 +235,7 @@ Installation and removal prompt for administrator privileges. Set
 `"fan_boost": true` at the top level of the server JSON to opt in, then run
 `lode-server` as your normal user. The helper accepts requests over a local
 socket owned by that user. The worker starts requesting a boost after
-two seconds of active inference. The helper starts both fans at 2,500 RPM and
+two seconds of active inference. The helper starts every fan at 2,500 RPM and
 reasserts that target up to three times, about a second apart, while inference
 stays active. It steps up to 3,200 RPM if the hottest sampled CPU/GPU
 temperature stays at or above 75 °C for five seconds during inference. When inference goes idle, the
@@ -246,6 +247,12 @@ system thermal pressure. It also yields if a fan fails to spin up within the
 allotted window. The initial 2,500 RPM target gets up to 20 seconds. Lode
 continues serving requests if it cannot connect to the helper.
 
+The Mac mini's SMC has no GPU die temperature keys, and its CPU keys read up
+to 5 °C below the PMU die sensors under GPU load. On that model the helper
+also reads the 15 PMU die sensors through IOHIDEventSystem and uses the
+hottest of both sets. A missing sensor, or one below 10 °C, counts as a
+missing reading. `status` prints each fan and the hottest reading.
+
 The helper records each fan it is about to change in a root-only file under
 `/var/run`. After a crash, launchd restarts the helper. It replaces its stale
 socket and restores and verifies automatic mode for each recorded fan before
@@ -253,7 +260,7 @@ accepting a new request. The helper waits for new requests while the server is
 idle, with the fans under macOS control after the idle hold.
 
 Run `./scripts/lode-fan-helper.sh uninstall` to stop the job, recover any
-pending fan overrides, and verify both fans are in automatic mode before
+pending fan overrides, and verify every fan is in automatic mode before
 removing the installed files. For a different helper build, uninstall first
 and then install the new build. The helper logs to
 `/var/log/dev.50lo.lode-fan-helper.log`. Close other manual fan controllers
