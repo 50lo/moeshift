@@ -274,6 +274,7 @@ bool take_helper_lock(int fd, bool wait_for_exit) {
         if (!wait_for_exit || errno != EWOULDBLOCK) {
             return false;
         }
+        progress();
         std::this_thread::sleep_for(100ms);
     } while (!stopping && continuous_time() < deadline);
     return false;
@@ -355,24 +356,35 @@ bool restore_automatic(const fan_boost_smc & smc, const char * reason) {
     return false;
 }
 
-// Runs on its own thread with its own SMC connection. After a stall it
-// restores and verifies automatic mode on every fan, then exits. In a test on
-// the Mac mini a single mode write left the fan in manual mode; the verified
-// restore did not. The recovery markers stay, so the helper that launchd
-// restarts verifies automatic mode again. The helper exits even if the
-// restore never returns.
-[[noreturn]] void watch_progress(const fan_boost_smc * smc) {
+// Set once the helper holds the lock and profile is known. Before that the
+// helper has touched no fan and may not own them.
+std::atomic<bool> owns_fans{false};
+
+// Runs on its own thread from before the first SMC call, so a restarted
+// helper that hangs on startup exits and launchd tries again. After a stall
+// in a helper that owns the fans, it opens its own SMC connection, restores
+// and verifies automatic mode on every fan, then exits. In a test on the Mac
+// mini a single mode write left the fan in manual mode; the verified restore
+// did not. The recovery markers stay, so the helper that launchd restarts
+// verifies automatic mode again. The helper exits even if the restore never
+// returns.
+[[noreturn]] void watch_progress() {
     for (;;) {
         std::this_thread::sleep_for(1s);
         if (uptime() - std::chrono::nanoseconds(last_progress) < stall_limit) {
             continue;
         }
+        if (!owns_fans) {
+            log_line("fan boost: helper stalled during startup; exiting\n");
+            _exit(EXIT_FAILURE);
+        }
         log_line("fan boost: helper stalled; restoring automatic mode and exiting\n");
         static std::atomic<int> outcome{0}; // 1 verified, 2 not verified
-        std::thread([smc] {
+        std::thread([] {
+            static const fan_boost_smc smc;
             bool every_fan[std::size(fan_table)]{};
             std::fill(every_fan, every_fan + std::size(fans), true);
-            outcome = settle_automatic(*smc, every_fan, [] {}) ? 1 : 2;
+            outcome = settle_automatic(smc, every_fan, [] {}) ? 1 : 2;
         }).detach();
         const auto deadline = uptime() + stall_restore_wait;
         while (outcome == 0 && uptime() < deadline) {
@@ -626,6 +638,10 @@ int main(int argc, char ** argv) {
             std::fputs("usage: lode-fan-helper --status | sudo lode-fan-helper [--launchd] <local user UID> | --restore\n", stderr);
             return 1;
         }
+        if (!status) {
+            progress();
+            std::thread(watch_progress).detach();
+        }
         char model[32]{};
         size_t size = sizeof(model);
         fan_boost_smc smc;
@@ -660,9 +676,7 @@ int main(int argc, char ** argv) {
             std::fputs("fan boost: another helper is running or the helper lock is unavailable\n", stderr);
             return 1;
         }
-        progress();
-        static const fan_boost_smc watchdog_smc;
-        std::thread(watch_progress, &watchdog_smc).detach();
+        owns_fans = true;
         const auto address = fan_boost_address();
         if (stopping || !remove_stale_socket(address)) {
             std::fputs("fan boost: could not claim the fan socket\n", stderr);

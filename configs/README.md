@@ -288,6 +288,8 @@ what bounds that. A watchdog thread checks that the helper's loop keeps
 running. If an SMC or HID call blocks it for 10 seconds, the watchdog restores
 and verifies automatic mode on every fan through its own SMC connection and
 exits the helper. launchd restarts it, and it verifies automatic mode again.
+A helper that hangs while starting exits the same way, so launchd tries
+again.
 
 The Mac mini's SMC has no GPU die temperature keys, and its CPU keys read up
 to 5 °C below the PMU die sensors under GPU load. On that model the helper
